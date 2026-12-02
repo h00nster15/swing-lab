@@ -1,7 +1,8 @@
-import { analyzeVideo, autoFps, decodeAudio, seek } from './engine.js';
-import { nearestIndex, bbox, L } from './lib/pose.js';
+import { analyzeVideo, autoFps, decodeAudio, seek, detectRackets } from './engine.js';
+import { nearestIndex, bbox, L, pt } from './lib/pose.js';
 import { buildTracks, TRACK_NAMES, TRACK_COLORS } from './lib/tracker.js';
-import { swingFeatures, detectSwings, swingPhases, runChecks, METRICS } from './lib/swing.js';
+import { swingFeatures, detectSwings, swingPhases, runChecks, METRICS, swingPath } from './lib/swing.js';
+import { racketAngle, racketFromHand, racketAtContact, describeAngle } from './lib/racket.js';
 import { homography, CAL_POINTS } from './lib/court.js';
 import { courtPath, movementStats } from './lib/movement.js';
 import { detectHits, activity, findRallies } from './lib/rallies.js';
@@ -38,6 +39,9 @@ const invalidate = () => { S.dirty++; };
 function setupClip(key) {
   const el = $(`#clip-${key}`);
   const c = { key, el, video: $('video', el), canvas: $('canvas', el), drop: $('.drop', el), stage: $('.stage', el), bar: $('.analyze', el) };
+  c.heightCm = Number(localStorage.getItem(`swinglab.height.${key}`)) || 170;
+  c.racketCache = {};
+  c.racketEdit = {};
   S.clips[key] = c;
   const input = $('input[type=file]', el);
   input.onchange = () => { if (input.files[0]) loadFile(c, input.files[0]); input.value = ''; };
@@ -51,6 +55,25 @@ function setupClip(key) {
   $('.run', el).onclick = () => runAnalysis(c);
   $('.cancel', el).onclick = () => c.abort?.abort();
   c.canvas.onclick = (e) => onStageClick(c, e);
+  c.canvas.addEventListener('pointerdown', (e) => {
+    const end = racketEndAt(c, e);
+    if (!end) return;
+    c.drag = end;
+    c.canvas.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+  c.canvas.addEventListener('pointermove', (e) => {
+    if (c.drag) {
+      const cur = currentRacket(c), at = stagePoint(c, e);
+      const ed = { handle: { ...cur.handle }, head: { ...cur.head } };
+      ed[c.drag] = at;
+      c.racketEdit[swingKey(c)] = ed;
+      invalidate();
+      return;
+    }
+    c.canvas.style.cursor = racketEndAt(c, e) ? 'grab' : 'crosshair';
+  });
+  c.canvas.addEventListener('pointerup', () => { if (c.drag) { c.drag = null; c.justDragged = true; render(); } });
   c.video.addEventListener('seeked', invalidate);
   c.video.addEventListener('play', () => { if (c.key === 'main') $('#play').textContent = '⏸'; });
   c.video.addEventListener('pause', () => { if (c.key === 'main') $('#play').textContent = '▶'; });
@@ -61,6 +84,7 @@ function status(c, text) { $('.status', c.el).textContent = text; }
 
 function resetClip(c) {
   c.abort?.abort();
+  c.racketCache = {}; c.racketEdit = {};
   for (const k of ['file', 'times', 'frames', 'tracks', 'feats', 'swings', 'sel', 'swingIdx', 'fps', 'audio', 'hits', 'hitsDb', 'act', 'rallyRes', 'paths', 'mstats', 'players', 'H', 'Hinv']) delete c[k];
   if (c.url) URL.revokeObjectURL(c.url);
   c.url = null;
@@ -224,6 +248,7 @@ function alertNote(text) {
 }
 
 function onStageClick(c, e) {
+  if (c.justDragged) { c.justDragged = false; return; }
   const r = c.canvas.getBoundingClientRect();
   const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
   if (S.cal && c.key === 'main' && S.tab === 'movement') {
@@ -283,6 +308,7 @@ function drawOverlay(c) {
     });
   }
   const sw = swingMode && c.swings?.[c.swingIdx];
+  if (sw) drawSwingExtras(ctx, c, sw, w, h, i);
   if (sw) {
     const phase = i === sw.prep ? 'PREPARATION' : i === sw.contact ? 'CONTACT' : i === sw.follow ? 'FOLLOW-THROUGH' : null;
     if (phase) {
@@ -292,6 +318,117 @@ function drawOverlay(c) {
       ctx.fillStyle = '#facc15';
       ctx.fillText(phase, 18, 28);
     }
+  }
+}
+
+// ───────────────────────────── racket + swing path ─────────────────────────────
+
+const swingKey = (c) => { const sw = c.swings?.[c.swingIdx]; return sw ? `${c.sel}:${sw.contact}` : null; };
+
+/** Finds the racket around contact once per swing (async; re-renders when done). */
+async function ensureRacket(c) {
+  const key = swingKey(c);
+  if (!key || c.racketCache[key] || !c.url) return;
+  const sw = c.swings[c.swingIdx], pose = c.tracks[c.sel].poses;
+  c.racketCache[key] = { pending: true };
+  const idx = [];
+  for (let o = -3; o <= 3; o++) if (c.times[sw.contact + o] != null) idx.push(sw.contact + o);
+  const wr = S.hand === 'right' ? L.rWrist : L.lWrist;
+  let result = null;
+  try {
+    const dets = await detectRackets(c.url, idx.map((i) => c.times[i]));
+    const best = racketAtContact(idx.map((i, k) => ({ offset: i - sw.contact, dets: dets[k], wrist: pose[i] ? pt(pose[i], wr) : null })), c.w, c.h);
+    if (best) result = { handle: best.handle, head: best.head, source: 'detected' };
+  } catch (e) {
+    console.error('racket detection failed', e);
+  }
+  if (!result && pose[sw.contact]) {
+    const est = racketFromHand(pose[sw.contact], S.hand, c.w, c.h);
+    if (est) result = { ...est, source: 'hand' };
+  }
+  if (c.racketCache[key]?.pending) c.racketCache[key] = result || { none: true };
+  render();
+}
+
+/** The racket at contact for the current swing: the coach's correction, else detected/estimated. */
+function currentRacket(c) {
+  const key = swingKey(c);
+  if (!key) return null;
+  const ed = c.racketEdit[key];
+  const r = ed ? { ...ed, source: 'edited' } : c.racketCache[key];
+  if (!r || r.pending || r.none) return null;
+  return { ...r, angle: racketAngle(r.handle, r.head, c.w, c.h) };
+}
+
+function racketVisible(c) {
+  const sw = S.tab === 'swing' && c.swings?.[c.swingIdx];
+  if (!sw || !c.times) return false;
+  return Math.abs(nearestIndex(c.times, c.video.currentTime) - sw.contact) <= 2 || !!c.drag;
+}
+
+function stagePoint(c, e) {
+  const r = c.canvas.getBoundingClientRect();
+  return { x: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), y: Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)) };
+}
+
+function racketEndAt(c, e) {
+  if (!racketVisible(c)) return null;
+  const rk = currentRacket(c);
+  if (!rk) return null;
+  const r = c.canvas.getBoundingClientRect(), p = stagePoint(c, e);
+  const d = (q) => Math.hypot((q.x - p.x) * r.width, (q.y - p.y) * r.height);
+  if (d(rk.head) < 14) return 'head';
+  if (d(rk.handle) < 14) return 'handle';
+  return null;
+}
+
+const fmtAngle = (a) => `${a > 0 ? '+' : ''}${a.toFixed(0)}°`;
+
+/** Hand path through the swing, and the racket line at contact. */
+function drawSwingExtras(ctx, c, sw, w, h, i, { always = false } = {}) {
+  const t = c.times[i];
+  if (!always && (t < c.times[sw.prep] - 0.5 || t > c.times[sw.follow] + 0.5)) return;
+  const path = swingPath(c.times, c.feats, sw, { heightCm: c.heightCm });
+  const sx = w / c.w, sy = h / c.h;
+  if (path) {
+    ctx.save();
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.lineWidth = 2;
+    ctx.beginPath();
+    path.points.forEach((p, k) => (k ? ctx.lineTo(p.x * sx, p.y * sy) : ctx.moveTo(p.x * sx, p.y * sy)));
+    ctx.stroke();
+    const done = path.points.filter((p) => always || p.i <= i);
+    if (done.length > 1) {
+      ctx.strokeStyle = '#22d3ee'; ctx.lineWidth = 3;
+      ctx.beginPath();
+      done.forEach((p, k) => (k ? ctx.lineTo(p.x * sx, p.y * sy) : ctx.moveTo(p.x * sx, p.y * sy)));
+      ctx.stroke();
+    }
+    for (const [k, col] of [['prep', '#a78bfa'], ['contact', '#facc15'], ['follow', '#a78bfa']]) {
+      const f = c.feats[sw[k]];
+      if (!f) continue;
+      ctx.fillStyle = col; ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(f.wrist.x * sx, f.wrist.y * sy, 5, 0, 7); ctx.fill(); ctx.stroke();
+    }
+    ctx.restore();
+  }
+  const rk = currentRacket(c);
+  if (rk && (always || racketVisible(c))) {
+    const a = { x: rk.handle.x * w, y: rk.handle.y * h }, b = { x: rk.head.x * w, y: rk.head.y * h };
+    ctx.save();
+    ctx.strokeStyle = '#facc15'; ctx.lineWidth = 3; ctx.setLineDash(rk.source === 'hand' ? [7, 5] : []);
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    ctx.setLineDash([3, 4]); ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(250,204,21,.7)';
+    const dir = Math.sign(b.x - a.x) || 1;
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(a.x + dir * Math.hypot(b.x - a.x, b.y - a.y), a.y); ctx.stroke(); // floor reference
+    ctx.setLineDash([]);
+    for (const q of [a, b]) { ctx.fillStyle = '#facc15'; ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(q.x, q.y, 6, 0, 7); ctx.fill(); ctx.stroke(); }
+    const txt = `Racket ${fmtAngle(rk.angle)}`;
+    ctx.font = '700 13px system-ui, sans-serif';
+    const tw = ctx.measureText(txt).width;
+    ctx.fillStyle = 'rgba(15,23,42,.85)'; ctx.beginPath(); ctx.roundRect(b.x + 8, b.y - 22, tw + 12, 22, 5); ctx.fill();
+    ctx.fillStyle = '#facc15'; ctx.fillText(txt, b.x + 14, b.y - 6);
+    ctx.restore();
   }
 }
 
@@ -397,7 +534,7 @@ function render() {
   const refOn = S.showRef && S.tab === 'swing';
   $('#clip-ref').hidden = !refOn;
   $('#stages').classList.toggle('two', refOn);
-  if (S.tab === 'swing') renderSwing();
+  if (S.tab === 'swing') { for (const c of [S.clips.main, S.showRef && S.clips.ref]) if (c?.swings?.length && !c.busy) ensureRacket(c); renderSwing(); }
   if (S.tab === 'movement') renderMovement();
   if (S.tab === 'rallies') renderRallies();
   renderRefPick();
@@ -448,6 +585,7 @@ function renderSwing() {
       <div class="tip">${ck.grade === 'na' ? 'Couldn’t see enough of the body at that moment.' : ck.tip[ck.grade]}</div></li>`).join('')}</ul>
       <p class="note">Starter guidelines from body angles in 2D video — a prompt for the coach, not a verdict.</p>`;
     const at = (c, s, k) => { const f = c.feats[s[k]]; return f; };
+    html += racketSection(m, sw, rsw ? r : null, rsw);
     html += `<h3>Key moments</h3><table class="metrics"><thead><tr><th></th><th>Prep</th><th>Contact</th><th>Follow</th>${rsw ? '<th>Ref contact</th>' : ''}</tr></thead><tbody>
       ${METRICS.map((mt) => {
         const cell = (f) => (f && Number.isFinite(f[mt.key]) ? mt.fmt(f[mt.key]) : '–');
@@ -464,12 +602,44 @@ function renderSwing() {
   body.innerHTML = html;
 }
 
+function swingNumbers(c, sw) {
+  const rk = currentRacket(c), path = swingPath(c.times, c.feats, sw, { heightCm: c.heightCm });
+  const pending = c.racketCache[swingKey(c)]?.pending;
+  const f = (v, fn) => (v != null && Number.isFinite(v) ? fn(v) : '–');
+  const dir = path?.direction;
+  return [
+    { label: 'Racket angle at contact', value: rk ? fmtAngle(rk.angle) : pending ? 'finding…' : '–', sub: rk ? describeAngle(rk.angle) : '' },
+    { label: 'Horizontal travel', value: f(path?.horizontal, (v) => `${v.toFixed(0)} cm`), sub: 'racket hand vs body, prep → follow-through' },
+    { label: 'Vertical travel', value: f(path?.vertical, (v) => `${v.toFixed(0)} cm`), sub: 'racket hand vs body, highest → lowest' },
+    { label: 'Hand drop to contact', value: f(path?.drop, (v) => `${Math.abs(v).toFixed(0)} cm ${v >= 0 ? 'down' : 'up'}`), sub: 'from preparation' },
+    { label: 'Swing direction at contact', value: f(dir, (v) => `${Math.abs(v).toFixed(0)}° ${v >= 0 ? 'down' : 'up'}`),
+      sub: Number.isFinite(dir) ? (dir > 8 ? 'high-to-low (cut / slice)' : dir < -8 ? 'low-to-high (lift)' : 'level') : '' },
+    { label: 'Body travel during swing', value: f(path?.bodyTravel, (v) => `${v.toFixed(0)} cm`), sub: 'hips, prep → follow-through' },
+  ];
+}
+
+function racketSection(m, sw, r, rsw) {
+  const mine = swingNumbers(m, sw), ref = r ? swingNumbers(r, rsw) : null;
+  const rk = currentRacket(m);
+  const src = !rk ? (m.racketCache[swingKey(m)]?.pending ? 'Looking for the racket around contact…' : 'Racket not found.')
+    : rk.source === 'detected' ? 'Racket found automatically.'
+    : rk.source === 'edited' ? 'Racket line set by hand.'
+    : 'Racket too blurred to detect at contact — rough estimate from the hand (dashed line). Please correct it.';
+  return `<h3>Racket &amp; swing path</h3>
+    <table class="metrics"><thead><tr><th></th><th>This swing</th>${ref ? '<th>Ref</th>' : ''}</tr></thead><tbody>
+    ${mine.map((row, k) => `<tr><td>${row.label}${row.sub ? `<br><small>${row.sub}</small>` : ''}</td><td>${row.value}</td>${ref ? `<td class="ref">${ref[k].value}</td>` : ''}</tr>`).join('')}
+    </tbody></table>
+    <p class="note">${src} 0° = racket parallel to the floor, + = head above the hand, − = head below. To correct: go to <b>Contact</b> and drag the yellow ends onto the racket. Measured in the picture, so film side-on with the camera level.</p>
+    <div class="row"><label>Player height <input id="height" type="number" min="90" max="230" step="1" value="${m.heightCm}" style="width:70px"/> cm</label><span class="note" style="margin:0">sets the cm scale</span></div>`;
+}
+
 function renderRefPick() {
   const r = S.clips.ref, box = $('.ref-pick', r.el);
   if (!r.tracks) { box.innerHTML = ''; return; }
   let html = '';
   if (r.tracks.length > 1) html += personChips(r, r.sel);
   html += r.swings.length ? `<div style="margin-top:6px">${swingChips(r)}</div>` : '<p class="note">No clear swing found in the reference.</p>';
+  html += `<div class="row"><label>Player height <input data-height="ref" type="number" min="90" max="230" value="${r.heightCm}" style="width:70px"/> cm</label></div>`;
   box.innerHTML = html;
 }
 
@@ -561,7 +731,7 @@ async function saveReport() {
   m.video.pause();
   const tw = 460, th = Math.round(Math.min(tw * (m.h / m.w), 520)), tws = Math.round(th * (m.w / m.h));
   const checks = runChecks(m.feats, sw);
-  const W = 1500, H = 90 + th + 40 + checks.length * 46 + 40 + METRICS.length * 28 + 50;
+  const W = 1500, H = 90 + th + 40 + Math.max(checks.length, 5) * 46 + 40 + METRICS.length * 28 + 50;
   const cv = document.createElement('canvas');
   cv.width = W; cv.height = H;
   const ctx = cv.getContext('2d');
@@ -576,11 +746,22 @@ async function saveReport() {
     const [key, lab] = phases[k], x = 40 + k * (tws + 20 + Math.max(0, tw - tws) / 2), y = 96;
     await seek(m.video, m.times[sw[key]]);
     ctx.drawImage(m.video, x, y, tws, th);
-    if (pose[sw[key]]) { ctx.save(); ctx.beginPath(); ctx.rect(x, y, tws, th); ctx.clip(); ctx.translate(x, y); drawPose(ctx, pose[sw[key]], tws, th, color(m.sel), { width: 3 }); ctx.restore(); }
+    if (pose[sw[key]]) { ctx.save(); ctx.beginPath(); ctx.rect(x, y, tws, th); ctx.clip(); ctx.translate(x, y); drawPose(ctx, pose[sw[key]], tws, th, color(m.sel), { width: 3 }); if (key === 'contact') drawSwingExtras(ctx, m, sw, tws, th, sw.contact, { always: true }); ctx.restore(); }
     ctx.fillStyle = '#facc15'; ctx.font = '600 16px system-ui, sans-serif';
     ctx.fillText(lab, x, y + th + 24);
   }
   let y = 96 + th + 60;
+  { // racket + swing path, right-hand column
+    let ry = y;
+    ctx.fillStyle = '#94a3b8'; ctx.font = '600 14px system-ui, sans-serif';
+    ctx.fillText('RACKET & SWING PATH', 760, ry - 4);
+    for (const row of swingNumbers(m, sw)) {
+      ry += 30;
+      ctx.fillStyle = '#94a3b8'; ctx.font = '15px system-ui, sans-serif'; ctx.fillText(row.label, 760, ry);
+      ctx.fillStyle = '#e2e8f0'; ctx.font = '600 15px system-ui, sans-serif'; ctx.fillText(row.value, 1010, ry);
+      ctx.fillStyle = '#64748b'; ctx.font = '13px system-ui, sans-serif'; ctx.fillText(row.sub || '', 1110, ry);
+    }
+  }
   const badge = { good: '#22c55e', ok: '#f59e0b', work: '#ef4444', na: '#475569' };
   for (const ck of checks) {
     ctx.fillStyle = badge[ck.grade]; ctx.beginPath(); ctx.arc(52, y - 5, 10, 0, 7); ctx.fill();
@@ -593,7 +774,7 @@ async function saveReport() {
   y += 20;
   ctx.font = '14px system-ui, sans-serif';
   ctx.fillStyle = '#94a3b8';
-  ['', 'Prep', 'Contact', 'Follow'].forEach((h, k) => ctx.fillText(h, 40 + (k ? 260 + k * 140 : 0), y));
+  ['', 'Prep', 'Contact', 'Follow'].forEach((h, k) => ctx.fillText(h, k ? 400 + (k - 1) * 140 : 40, y));
   for (const mt of METRICS) {
     y += 28;
     ctx.fillStyle = '#94a3b8'; ctx.fillText(mt.label, 40, y);
@@ -631,7 +812,7 @@ function wire() {
   $('#hand').onchange = (e) => {
     S.hand = e.target.value;
     localStorage.setItem('swinglab.hand', S.hand);
-    for (const c of Object.values(S.clips)) if (c.tracks) computeSwing(c);
+    for (const c of Object.values(S.clips)) { c.racketCache = {}; c.racketEdit = {}; if (c.tracks) computeSwing(c); }
     render();
   };
   $$('.tabs button').forEach((b) => { b.onclick = () => { S.tab = b.dataset.tab; S.cal = null; render(); }; });
@@ -686,6 +867,10 @@ function wire() {
   });
   document.addEventListener('change', (e) => {
     if (e.target.id === 'sync') { S.sync = e.target.checked; invalidate(); }
+    if (e.target.id === 'height' || e.target.dataset.height === 'ref') {
+      const c = S.clips[e.target.id === 'height' ? 'main' : 'ref'], v = Number(e.target.value);
+      if (v >= 90 && v <= 230) { c.heightCm = v; localStorage.setItem(`swinglab.height.${c.key}`, String(v)); render(); }
+    }
     if (e.target.id === 'only-rallies') { S.onlyRallies = e.target.checked; }
   });
   let tune;

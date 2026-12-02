@@ -1,0 +1,19 @@
+.navlink { margin-left: auto; color: var(--accent); text-decoration: none; }
+.navlink:hover { text-decoration: underline; }
+.lab { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 16px; padding: 16px; align-items: start; }
+@media (max-width: 1000px) { .lab { grid-template-columns: 1fr; } }
+.lab-main { min-width: 0; }
+.view { position: relative; background: #000; border-radius: 10px; overflow: hidden; height: calc(100vh - 200px); min-height: 360px; }
+.view canvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
+.lab-bar { display: flex; align-items: center; gap: 8px; margin-top: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; }
+.lab-bar #scrub { flex: 1; accent-color: var(--accent); }
+.lab-main .timeline { margin-top: 8px; height: 22px; }
+.lab-side .file-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#loupe { width: 220px; height: 220px; border-radius: 8px; background: #000; display: block; image-rendering: pixelated; }
+.current { font-size: 13px; margin-bottom: 8px; }
+.current b { font-size: 15px; }
+.btn { background: #1b2742; border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+table.keys { font-size: 12.5px; border-collapse: collapse; width: 100%; }
+table.keys td { padding: 3px 4px; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.keys td:first-child { white-space: nowrap; color: var(--accent); font-weight: 600; }
+.tiles.three { grid-template-columns: repeat(3, 1fr); }

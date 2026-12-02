@@ -1,11 +1,17 @@
 // Runs MediaPipe pose detection over a video, frame by frame, and decodes the audio track.
-import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision';
+import { FilesetResolver, PoseLandmarker, ObjectDetector } from '@mediapipe/tasks-vision';
 import { packPose } from './lib/pose.js';
+import { seek } from './video.js';
+
+export { seek };
 
 const BASE = import.meta.env.BASE_URL;
 
+let filesetP;
+const fileset = () => (filesetP ??= FilesetResolver.forVisionTasks(new URL(`${BASE}mediapipe/wasm`, location.href).href));
+
 async function createLandmarker(model, numPoses) {
-  const fileset = await FilesetResolver.forVisionTasks(new URL(`${BASE}mediapipe/wasm`, location.href).href);
+  const files = await fileset();
   const opts = (delegate) => ({
     baseOptions: { modelAssetPath: new URL(`${BASE}models/pose_landmarker_${model}.task`, location.href).href, delegate },
     runningMode: 'VIDEO',
@@ -15,22 +21,11 @@ async function createLandmarker(model, numPoses) {
     minTrackingConfidence: 0.5,
   });
   try {
-    return await PoseLandmarker.createFromOptions(fileset, opts('GPU'));
+    return await PoseLandmarker.createFromOptions(files, opts('GPU'));
   } catch (e) {
     console.warn('GPU pose model failed, using CPU', e);
-    return PoseLandmarker.createFromOptions(fileset, opts('CPU'));
+    return PoseLandmarker.createFromOptions(files, opts('CPU'));
   }
-}
-
-export function seek(video, t) {
-  return new Promise((resolve) => {
-    if (Math.abs(video.currentTime - t) < 1e-4 && video.readyState >= 2) return resolve();
-    let timer;
-    const done = () => { clearTimeout(timer); video.removeEventListener('seeked', done); resolve(); };
-    video.addEventListener('seeked', done);
-    timer = setTimeout(done, 4000);
-    video.currentTime = t;
-  });
 }
 
 /** Samples per second to analyse when the user leaves it on Auto. */
@@ -82,4 +77,48 @@ export async function decodeAudio(file) {
   } catch (e) {
     return { samples: null, sr: AUDIO_RATE, reason: 'No usable audio track' };
   }
+}
+
+let detectorP;
+function racketDetector() {
+  detectorP ??= (async () => {
+    const files = await fileset();
+    const opts = (delegate) => ({
+      baseOptions: { modelAssetPath: new URL(`${BASE}models/efficientdet_lite2.tflite`, location.href).href, delegate },
+      runningMode: 'IMAGE',
+      scoreThreshold: 0.12,
+      maxResults: 5,
+      categoryAllowlist: ['tennis racket'], // the COCO class; squash rackets look the same to it
+    });
+    try {
+      return await ObjectDetector.createFromOptions(files, opts('GPU'));
+    } catch (e) {
+      console.warn('GPU detector failed, using CPU', e);
+      return ObjectDetector.createFromOptions(files, opts('CPU'));
+    }
+  })();
+  return detectorP;
+}
+
+/**
+ * Racket boxes (normalised) at each requested time, from a general object detector. It finds a
+ * sharp racket well but often misses a motion-blurred one at contact — callers fall back to an
+ * estimate and let the coach correct it. Uses a hidden copy of the video so the one on screen
+ * doesn't jump around. (Tried: zoomed crops around the hand — found rackets less often.)
+ */
+export async function detectRackets(url, times) {
+  const det = await racketDetector();
+  const v = document.createElement('video');
+  v.muted = true; v.preload = 'auto'; v.src = url;
+  await new Promise((r, j) => { v.onloadeddata = r; v.onerror = () => j(new Error('video')); });
+  const W = v.videoWidth, H = v.videoHeight, out = [];
+  for (const t of times) {
+    await seek(v, t);
+    out.push(det.detect(v).detections.map((d) => {
+      const b = d.boundingBox;
+      return { x0: b.originX / W, y0: b.originY / H, x1: (b.originX + b.width) / W, y1: (b.originY + b.height) / H, score: d.categories[0].score };
+    }));
+  }
+  v.removeAttribute('src'); v.load();
+  return out;
 }

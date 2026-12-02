@@ -6,11 +6,22 @@ Squash video analysis in the browser — nothing is uploaded; the video never le
   moments (preparation, contact, follow-through), checks the basics (racket prep, getting down,
   base, staying down, balance), shows joint angles through the swing, plays a coach/pro
   reference side by side lined up at contact, and saves a report image to send a student.
+  Also the **racket angle to the floor at contact** (found by an object detector, else estimated
+  from the hand; drag the line's ends to correct it) and the **swing path**: horizontal and
+  vertical travel of the racket hand relative to the body, hand drop, swing direction at contact
+  (high-to-low / level / low-to-high) and how far the player moved during the swing.
 - **Movement** — after clicking 4 floor points once per camera position, maps every player onto
   a top-down court: distance, speed, time on the T, front/back and left/right split, heat maps
   and trails.
 - **Rallies** — splits a match into rallies from the sound of ball hits plus how hard the players
   move; jump to any rally, play rallies only (skip the breaks), export the list as CSV.
+
+- **Ball labelling** (`label.html`, linked from the header) — step through a match frame by frame and
+  click the ball, to build training data for a ball-tracking model. Visibility codes (clear /
+  blurred / hidden / no ball), events (racket hit, wall hit, floor bounce), predicted position
+  (Enter), zoom + magnifier, autosave in the browser, export as TrackNet CSV or JSON.
+  `node scripts/extract-frames.mjs <video> <labels.csv>` then writes the matching frames for
+  training (frame numbers verified to match ffmpeg's for constant-frame-rate video).
 
 ## Run it
 

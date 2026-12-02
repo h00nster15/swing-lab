@@ -91,3 +91,5 @@ canvas.timeline { width: 100%; height: 34px; display: block; border-radius: 6px;
 .cal ol { margin: 6px 0 0; padding-left: 20px; } .cal li.now { color: #facc15; font-weight: 600; } .cal li.done { color: var(--muted); text-decoration: line-through; }
 input[type='range'].slider { width: 140px; accent-color: var(--accent); }
 .scroll { max-height: 280px; overflow: auto; }
+.navlink { color: var(--accent); text-decoration: none; }
+.navlink:hover { text-decoration: underline; }

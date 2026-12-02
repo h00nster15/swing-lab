@@ -24,6 +24,7 @@ export function swingFeatures(times, poses, { w, h, hand = 'right' }) {
     return {
       torso,
       wrist: wr,
+      hip: hipMid,
       noseY: nose.y,
       wristHeight: (sh.y - wr.y) / torso,
       elbow: angle3(wpt(p, S.sh), wpt(p, S.el), wpt(p, S.wr)),
@@ -97,6 +98,73 @@ export function swingPhases(times, feats, contact, prevContact = -1) {
     if (feats[i] && (feats[i].speed ?? 0) < peak * 0.3) break;
   }
   return { prep, contact, follow, peakSpeed: peak };
+}
+
+/**
+ * The hand's path through a swing (prep → follow-through) and how far it travels, measured
+ * relative to the body (hip centre) so the player's own lunge or step isn't counted as swing.
+ * The path is placed where the body is at contact. bodyTravel = how far the hips moved.
+ * Centimetres come from the player's height: shoulder-to-hip is about 30 % of standing height.
+ */
+export function swingPath(times, feats, ph, { heightCm = 170 } = {}) {
+  const points = [];
+  const fc = feats[ph.contact];
+  if (!fc) return null;
+  const hc = fc.hip ?? { x: 0, y: 0 };
+  for (let i = ph.prep; i <= ph.follow; i++) {
+    const f = feats[i];
+    if (!f) continue;
+    const h = f.hip ?? { x: 0, y: 0 };
+    points.push({ i, x: f.wrist.x - h.x + hc.x, y: f.wrist.y - h.y + hc.y });
+  }
+  if (points.length < 2) return null;
+  smoothPath(points, times, fc.torso);
+  const cmPerPx = (0.3 * heightCm) / fc.torso;
+  const xs = points.map((p) => p.x), ys = points.map((p) => p.y);
+  // Direction of the hand at contact, over a few frames either side (+ = moving down, high-to-low)
+  const k = points.findIndex((p) => p.i >= ph.contact);
+  let lo = Math.max(0, k - 1), hi = Math.min(points.length - 1, k + 1);
+  while (lo > 0 && times[ph.contact] - times[points[lo].i] < 0.04) lo--;
+  while (hi < points.length - 1 && times[points[hi].i] - times[ph.contact] < 0.04) hi++;
+  const a = points[lo], b = points[hi];
+  const dir = a === b ? NaN : (Math.atan2(b.y - a.y, Math.abs(b.x - a.x)) * 180) / Math.PI;
+  const fp = feats[ph.prep], ff = feats[ph.follow];
+  const pc = points.find((p) => p.i === ph.contact), pp = points.find((p) => p.i === ph.prep);
+  return {
+    points,
+    horizontal: (Math.max(...xs) - Math.min(...xs)) * cmPerPx,
+    vertical: (Math.max(...ys) - Math.min(...ys)) * cmPerPx,
+    drop: pc && pp ? (pc.y - pp.y) * cmPerPx : NaN,
+    bodyTravel: fp?.hip && ff?.hip ? Math.hypot(ff.hip.x - fp.hip.x, ff.hip.y - fp.hip.y) * cmPerPx : NaN,
+    direction: dir,
+    cmPerPx,
+  };
+}
+
+/**
+ * In place: drops single-frame glitches (the wrist point jumping more than 1.5 torso lengths
+ * and straight back), then a median-of-3 and a ~60 ms moving average, so jitter doesn't
+ * inflate the travel distances.
+ */
+function smoothPath(points, times, torso) {
+  for (let k = 1; k < points.length - 1; k++) {
+    const a = points[k - 1], b = points[k], c = points[k + 1];
+    const jump = Math.hypot(b.x - a.x, b.y - a.y), back = Math.hypot(c.x - b.x, c.y - b.y), skip = Math.hypot(c.x - a.x, c.y - a.y);
+    if (jump > 1.5 * torso && back > 1.5 * torso && skip < 0.5 * Math.min(jump, back)) { b.x = (a.x + c.x) / 2; b.y = (a.y + c.y) / 2; }
+  }
+  const med = (k, key) => {
+    if (k === 0 || k === points.length - 1) return points[k][key];
+    return [points[k - 1][key], points[k][key], points[k + 1][key]].sort((p, q) => p - q)[1];
+  };
+  const m = points.map((_, k) => ({ x: med(k, 'x'), y: med(k, 'y') }));
+  const per = points.length > 1 ? (times[points[points.length - 1].i] - times[points[0].i]) / (points.length - 1) : 1 / 30;
+  const r = Math.max(1, Math.round(0.03 / Math.max(per, 1e-3)));
+  points.forEach((p, k) => {
+    let sx = 0, sy = 0, n = 0;
+    const rk = Math.min(r, k, points.length - 1 - k); // symmetric window, so the ends aren't pulled inward
+    for (let j = k - rk; j <= k + rk; j++) { sx += m[j].x; sy += m[j].y; n++; }
+    p.x = sx / n; p.y = sy / n;
+  });
 }
 
 // Starter thresholds — coaches can argue with these; they are meant as prompts, not verdicts.

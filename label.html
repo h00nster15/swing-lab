@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ball labelling — Swing Lab</title>
+  <link rel="stylesheet" href="./src/style.css" />
+  <link rel="stylesheet" href="./src/label.css" />
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="logo">●</span> Ball labelling <small>training data for ball tracking</small></div>
+    <a class="navlink" href="./index.html">← Swing Lab</a>
+  </header>
+
+  <main class="lab">
+    <section class="lab-main">
+      <div class="drop" id="drop">
+        <p><b>Drop a match video here</b> or <label class="link">choose a file<input id="file" type="file" accept="video/*" hidden /></label></p>
+        <p class="hint">Use the camera you'll use for real (fixed, behind the back wall, 60–240 fps). Labels are saved in this browser as you go.</p>
+      </div>
+      <div class="view" id="view" hidden>
+        <canvas id="canvas"></canvas>
+        <video id="video" muted playsinline preload="auto" hidden></video>
+      </div>
+      <div class="lab-bar" id="bar" hidden>
+        <button id="prev" title="Previous frame (←)">◀</button>
+        <button id="next" title="Next frame (→)">▶</button>
+        <input id="scrub" type="range" min="0" max="0" step="1" value="0" />
+        <span id="where" class="mono"></span>
+        <button id="fit" title="Reset zoom (R)">Fit</button>
+      </div>
+      <canvas id="timeline" class="timeline" hidden title="Green = ball labelled, grey = no ball, dark = not labelled yet. Click to jump."></canvas>
+    </section>
+
+    <aside class="panel lab-side" id="side" hidden>
+      <div class="file-line"><b id="name"></b></div>
+      <div class="row">
+        <label>Frame rate <input id="fps" type="number" min="1" max="1000" step="0.001" style="width:84px" /> fps</label>
+        <span class="note" id="fps-note" style="margin:0"></span>
+      </div>
+
+      <h3>Zoom</h3>
+      <canvas id="loupe" width="220" height="220"></canvas>
+
+      <h3>This frame</h3>
+      <div id="current" class="current"></div>
+      <div class="chips" id="vis"></div>
+      <div class="chips" id="events" style="margin-top:6px"></div>
+      <div class="row">
+        <button id="none" title="N">No ball (N)</button>
+        <button id="accept" title="Enter">Use prediction (Enter)</button>
+        <button id="clear" title="Delete">Clear (Del)</button>
+      </div>
+      <div class="row">
+        <label><input type="checkbox" id="auto" checked /> Go to the next frame after labelling</label>
+      </div>
+
+      <h3>Progress</h3>
+      <div class="tiles" id="stats"></div>
+      <div class="row"><button id="jump">Next unlabelled frame (J)</button><button id="undo">Undo (Ctrl+Z)</button></div>
+
+      <h3>Save &amp; export</h3>
+      <div class="row">
+        <button id="csv" class="primary">Export CSV (TrackNet)</button>
+        <button id="json">Export JSON (+ events)</button>
+        <label class="btn">Import…<input id="import" type="file" accept=".csv,.json" hidden /></label>
+      </div>
+      <p class="note" id="saved"></p>
+
+      <h3>Keys</h3>
+      <table class="keys">
+        <tr><td>Click</td><td>Ball here (as the chosen visibility)</td></tr>
+        <tr><td>1 / 2 / 3</td><td>Clear / blurred / hidden (guess) — sets the next click, or changes this frame</td></tr>
+        <tr><td>N</td><td>No ball in view</td></tr>
+        <tr><td>Enter</td><td>Accept the predicted spot (dashed circle)</td></tr>
+        <tr><td>H / W / F</td><td>Mark racket hit / wall hit / floor bounce</td></tr>
+        <tr><td>← →</td><td>Previous / next frame (Shift: 10)</td></tr>
+        <tr><td>J</td><td>Next unlabelled frame</td></tr>
+        <tr><td>Wheel</td><td>Zoom at the cursor · right-drag to pan · R to reset</td></tr>
+        <tr><td>Del · Ctrl+Z</td><td>Clear this frame · undo</td></tr>
+      </table>
+      <p class="note">Label every frame of a rally in a row — the model learns from runs of consecutive frames. Aim for 5,000–10,000 frames across different players, courts and light.</p>
+    </aside>
+  </main>
+  <script type="module" src="./src/label.js"></script>
+</body>
+</html>

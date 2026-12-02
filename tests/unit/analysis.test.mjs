@@ -132,3 +132,53 @@ test('tracker rejoins a person who disappears for a few seconds', () => {
   const tracks = buildTracks(times, frames);
   assert.equal(tracks.length, 2);
 });
+
+test('racket: angle sign, box corner nearest the wrist is the handle', async () => {
+  const { racketAngle, racketFromBox, racketAtContact } = await import('../../src/lib/racket.js');
+  // head up-right of the hand at 45°
+  assert.ok(Math.abs(racketAngle({ x: 0.5, y: 0.5 }, { x: 0.6, y: 0.4 }, 100, 100) - 45) < 1e-9);
+  // head down-left of the hand → negative, same magnitude whichever side
+  assert.ok(Math.abs(racketAngle({ x: 0.5, y: 0.5 }, { x: 0.4, y: 0.6 }, 100, 100) + 45) < 1e-9);
+  const box = { x0: 0.4, y0: 0.2, x1: 0.6, y1: 0.5 };
+  const r = racketFromBox(box, { x: 0.41, y: 0.49 }, 1000, 1000);
+  assert.deepEqual(r.handle, { x: 0.4, y: 0.5 });
+  assert.deepEqual(r.head, { x: 0.6, y: 0.2 });
+  assert.equal(racketFromBox(box, { x: 0.9, y: 0.9 }, 1000, 1000), null); // someone else's racket
+  const best = racketAtContact([
+    { offset: -2, wrist: { x: 0.41, y: 0.49 }, dets: [{ ...box, score: 0.9 }] },
+    { offset: 0, wrist: { x: 0.41, y: 0.49 }, dets: [{ ...box, score: 0.8 }] },
+  ], 1000, 1000);
+  assert.equal(best.offset, 0);
+});
+
+test('swing path: travel in cm from the player height', async () => {
+  const { swingPath } = await import('../../src/lib/swing.js');
+  const times = [0, 0.1, 0.2, 0.3, 0.4];
+  // torso 100 px; player 200 cm → 0.6 cm per px. Hand moves 100 px right and 50 px down.
+  // hips step 10 px right each sample (a lunge) — that part must not count as swing
+  const feats = times.map((_, i) => ({ torso: 100, hip: { x: 10 * i, y: 0 }, wrist: { x: 100 + 35 * i, y: 200 + 12.5 * i } }));
+  const p = swingPath(times, feats, { prep: 0, contact: 2, follow: 4 }, { heightCm: 200 });
+  assert.ok(Math.abs(p.horizontal - 60) < 1e-9 && Math.abs(p.vertical - 30) < 1e-9);
+  assert.ok(Math.abs(p.drop - 15) < 1e-9);
+  assert.ok(p.direction > 0); // moving downward through contact
+  assert.ok(Math.abs(p.bodyTravel - 24) < 1e-9); // 40 px of hip travel
+});
+
+test('ball labels: prediction, CSV and JSON round trips', async () => {
+  const { predict, toCsv, fromCsv, toJson, fromJson, stats, nextUnlabelled } = await import('../../src/lib/labels.js');
+  const labels = new Map([[0, { v: 1, x: 100, y: 50 }], [1, { v: 2, x: 110, y: 45 }], [2, { v: 0 }]]);
+  assert.deepEqual(predict(labels, 2), { x: 120, y: 40 });
+  assert.equal(predict(labels, 3), null); // previous frame has no ball
+  assert.deepEqual(predict(labels, 1), { x: 100, y: 50 });
+  const csv = toCsv(labels);
+  assert.equal(csv, 'Frame,Visibility,X,Y\n0,1,100.0,50.0\n1,2,110.0,45.0\n2,0,0,0\n');
+  assert.deepEqual([...fromCsv(csv).entries()], [...labels.entries()]);
+  const events = new Map([[1, new Set(['hit'])], [5, new Set(['floor'])]]);
+  const back = fromJson(toJson({ name: 'a.mp4', width: 1280, height: 720, fps: 30, frames: 10, labels, events }));
+  assert.deepEqual([...back.labels.entries()], [...labels.entries()]);
+  assert.deepEqual([...back.events.get(5)], ['floor']);
+  assert.equal(back.fps, 30);
+  assert.deepEqual(stats(labels, events, 10), { labelled: 3, ball: 2, none: 1, events: 2, pct: 0.3 });
+  assert.equal(nextUnlabelled(labels, 0, 10), 3);
+  assert.equal(nextUnlabelled(new Map([[0, { v: 0 }]]), 0, 1), -1);
+});

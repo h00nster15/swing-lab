@@ -82,3 +82,31 @@ test('rallies: finds the two rallies from the hit sounds', async ({ page }) => {
   await shot(page, 'rallies');
   expect(errors).toEqual([]);
 });
+
+test('racket angle at contact + swing path; drag to correct', async ({ page }) => {
+  const errors = await load(page, 'lesson.mp4');
+  const panel = page.locator('[data-body=swing]');
+  await expect(panel).toContainText('Racket angle at contact');
+  await expect(panel).not.toContainText('finding…', { timeout: 60_000 });
+  const table = panel.locator('h3:has-text("Racket") + table');
+  console.log((await table.innerText()).replace(/\n+/g, ' | '));
+  console.log(await panel.locator('h3:has-text("Racket") ~ p.note').first().innerText());
+  await panel.getByRole('button', { name: 'Contact', exact: true }).click();
+  await page.waitForTimeout(500);
+  await shot(page, 'racket');
+  // Drag the racket head to straight above the handle → about +90°
+  const rk = await page.evaluate(() => {
+    const c = window.__swinglab.clips.main;
+    const key = `${c.sel}:${c.swings[c.swingIdx].contact}`;
+    return c.racketCache[key];
+  });
+  expect(rk && !rk.none).toBeTruthy();
+  const box = await page.locator('#clip-main canvas.overlay').boundingBox();
+  await page.mouse.move(box.x + rk.head.x * box.width, box.y + rk.head.y * box.height);
+  await page.mouse.down();
+  await page.mouse.move(box.x + rk.handle.x * box.width, box.y + (rk.handle.y - 0.3) * box.height, { steps: 5 });
+  await page.mouse.up();
+  await expect(panel).toContainText('Racket line set by hand.');
+  await expect(table.locator('tbody tr').first()).toContainText('+90°');
+  expect(errors).toEqual([]);
+});

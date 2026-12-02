@@ -1,0 +1,48 @@
+# Swing Lab
+
+Squash video analysis in the browser — nothing is uploaded; the video never leaves the computer.
+
+- **Swing** — tracks the body (33 points) in every frame, finds each swing and its three key
+  moments (preparation, contact, follow-through), checks the basics (racket prep, getting down,
+  base, staying down, balance), shows joint angles through the swing, plays a coach/pro
+  reference side by side lined up at contact, and saves a report image to send a student.
+- **Movement** — after clicking 4 floor points once per camera position, maps every player onto
+  a top-down court: distance, speed, time on the T, front/back and left/right split, heat maps
+  and trails.
+- **Rallies** — splits a match into rallies from the sound of ball hits plus how hard the players
+  move; jump to any rally, play rallies only (skip the breaks), export the list as CSV.
+
+## Run it
+
+```bash
+npm install
+npm run dev        # http://localhost:5181
+```
+
+`npm run build` makes a static site in `dist/` that can be hosted anywhere (GitHub Pages etc.).
+
+## Filming
+
+- **Swing:** side-on or front-on, whole body in frame, landscape, 60 fps / slow-mo if possible.
+- **Movement & rallies:** fixed camera high behind the back wall, seeing the whole floor; keep the
+  camera's own sound (no music) for rally detection.
+- Browsers can't decode every phone format (e.g. HEVC/H.265 from iPhones on some PCs). If a video
+  won't load, export it as H.264 MP4 ("Most Compatible" on iPhone).
+
+## How it works
+
+- Pose: Google MediaPipe Pose Landmarker (models in `public/models`, WebAssembly copied from
+  `node_modules` by `scripts/copy-assets.mjs`), up to 2 people per frame.
+- `src/lib/` holds the analysis as plain functions (unit-tested in Node):
+  `tracker.js` (who is who across frames), `swing.js`, `court.js` (court geometry +
+  homography), `movement.js`, `rallies.js` (audio hit detection + rally segmentation).
+- `src/main.js` is the UI; `src/draw.js` all canvas drawing; `src/engine.js` runs MediaPipe and
+  decodes audio.
+
+## Tests
+
+```bash
+npm test                          # unit tests (synthetic people, paths and audio)
+node scripts/make-fixtures.mjs    # builds tests/fixtures from a local video (not committed)
+npm run test:e2e                  # Playwright in Edge: real pose detection on the fixtures
+```

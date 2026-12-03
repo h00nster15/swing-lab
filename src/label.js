@@ -301,7 +301,7 @@ async function importFile(file) {
 
 // ───────────── events ─────────────
 
-$('#file').onchange = (e) => { if (e.target.files[0]) load(e.target.files[0]); };
+for (const id of ['#file', '#file-touch']) $(id).onchange = (e) => { if (e.target.files[0]) load(e.target.files[0]); };
 const drop = $('#drop');
 drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
 drop.ondragleave = () => drop.classList.remove('over');

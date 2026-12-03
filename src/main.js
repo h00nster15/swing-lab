@@ -33,6 +33,8 @@ const S = {
   dirty: 0,
 };
 const invalidate = () => { S.dirty++; };
+/** Phone or tablet: a finger is the main pointer. */
+const TOUCH = matchMedia('(pointer: coarse)').matches;
 
 // ───────────────────────────── clips (main video + optional reference) ─────────────────────────────
 
@@ -43,8 +45,11 @@ function setupClip(key) {
   c.racketCache = {};
   c.racketEdit = {};
   S.clips[key] = c;
-  const input = $('input[type=file]', el);
-  input.onchange = () => { if (input.files[0]) loadFile(c, input.files[0]); input.value = ''; };
+  for (const input of $$('input[type=file]', el)) {
+    input.onchange = () => { if (input.files[0]) loadFile(c, input.files[0]); input.value = ''; };
+  }
+  // Phones: the light pose model is several times faster and uses far less memory
+  if (TOUCH) for (const sel of $$('select.model', el)) sel.value = 'lite';
   c.drop.ondragover = (e) => { e.preventDefault(); c.drop.classList.add('over'); };
   c.drop.ondragleave = () => c.drop.classList.remove('over');
   c.drop.ondrop = (e) => {
@@ -73,7 +78,9 @@ function setupClip(key) {
     }
     c.canvas.style.cursor = racketEndAt(c, e) ? 'grab' : 'crosshair';
   });
-  c.canvas.addEventListener('pointerup', () => { if (c.drag) { c.drag = null; c.justDragged = true; render(); } });
+  const endDrag = () => { if (c.drag) { c.drag = null; c.justDragged = true; render(); } };
+  c.canvas.addEventListener('pointerup', endDrag);
+  c.canvas.addEventListener('pointercancel', endDrag);
   c.video.addEventListener('seeked', invalidate);
   c.video.addEventListener('play', () => { if (c.key === 'main') $('#play').textContent = '⏸'; });
   c.video.addEventListener('pause', () => { if (c.key === 'main') $('#play').textContent = '▶'; });
@@ -115,6 +122,8 @@ async function loadFile(c, file) {
   $('.run', c.el).disabled = false;
   c.w = c.video.videoWidth; c.h = c.video.videoHeight;
   c.stage.style.aspectRatio = `${c.w} / ${c.h}`;
+  // Keep a portrait phone video from filling more than ~2/3 of the screen height
+  c.stage.style.width = `min(100%, calc(66vh * ${(c.w / c.h).toFixed(4)}))`;
   if (c.key === 'main') {
     $('#transport').hidden = false;
     $('#scrub').max = String(c.video.duration);
@@ -284,6 +293,8 @@ function drawOverlay(c) {
     if (c.Hinv) drawCourtLines(ctx, c.Hinv, w, h);
     if (S.cal) drawCalPoints(ctx, S.cal.pts, w, h);
   }
+  // Swiping on the video scrolls the page, except while there is something to drag on it
+  c.canvas.style.touchAction = racketVisible(c) ? 'none' : 'pan-y pinch-zoom';
   if (!c.times?.length) return;
   const i = nearestIndex(c.times, c.video.currentTime);
   if (Math.abs(c.times[i] - c.video.currentTime) > 1.5 / c.fps) return;
@@ -377,8 +388,9 @@ function racketEndAt(c, e) {
   if (!rk) return null;
   const r = c.canvas.getBoundingClientRect(), p = stagePoint(c, e);
   const d = (q) => Math.hypot((q.x - p.x) * r.width, (q.y - p.y) * r.height);
-  if (d(rk.head) < 14) return 'head';
-  if (d(rk.handle) < 14) return 'handle';
+  const reach = e.pointerType === 'touch' ? 30 : 14; // a fingertip needs a bigger target
+  if (d(rk.head) < reach) return 'head';
+  if (d(rk.handle) < reach) return 'handle';
   return null;
 }
 
@@ -786,7 +798,21 @@ async function saveReport() {
   }
   await seek(m.video, was);
   const blob = await new Promise((r) => cv.toBlob(r, 'image/png'));
-  download(blob, `swing-report-${m.file.name.replace(/\.[^.]+$/, '')}-${m.swingIdx + 1}.png`);
+  const filename = `swing-report-${m.file.name.replace(/\.[^.]+$/, '')}-${m.swingIdx + 1}.png`;
+  if (TOUCH && await share(blob, filename)) return;
+  download(blob, filename);
+}
+
+/** Opens the phone's share sheet (KakaoTalk, Messages, Photos…). False if the browser can't. */
+async function share(blob, filename) {
+  const file = new File([blob], filename, { type: blob.type });
+  if (!navigator.canShare?.({ files: [file] })) return false;
+  try {
+    await navigator.share({ files: [file], title: 'Swing report' });
+    return true;
+  } catch (e) {
+    return e.name === 'AbortError'; // the user closed the sheet: don't also download
+  }
 }
 
 function download(blob, filename) {

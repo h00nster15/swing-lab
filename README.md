@@ -23,6 +23,21 @@ Squash video analysis in the browser — nothing is uploaded; the video never le
   `node scripts/extract-frames.mjs <video> <labels.csv>` then writes the matching frames for
   training (frame numbers verified to match ffmpeg's for constant-frame-rate video).
 
+## On a phone
+
+The same app works on phones and tablets (no separate app to install):
+
+- **Choose a video** from the gallery or **● Record** straight from the camera.
+- One-column layout, big buttons; the playback slider gets its own row.
+- Phones start on the **Fast** pose model (several times quicker, far less memory). Switch to
+  Accurate for a short clip if you want; analysis is slower on a phone than on a computer.
+- Swipe on the video to scroll the page; at contact the racket line's ends can be dragged with a finger.
+- **Save report** opens the share sheet, so the report image goes straight to KakaoTalk / Messages.
+- **Add to Home Screen** (Safari: Share → Add to Home Screen; Chrome: ⋮ → Add to Home screen)
+  gives it an icon and opens it full screen.
+
+It needs to be served from a web address (https) to open on a phone — see `npm run build`.
+
 ## Run it
 
 ```bash

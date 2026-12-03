@@ -23,9 +23,20 @@ Owner is a squash business owner (Wellperion), not a developer. Plain language i
 - Ball labeller (label.html, src/label.js, src/lib/labels.js): frame f is shown by seeking to
   (f + 0.5) / fps; verified identical to ffmpeg frame n on the 24 fps fixture.
 
+- **Mobile (2026-12-03):** one responsive app, not a separate build. `TOUCH` in main.js
+  (`pointer: coarse`) picks the Fast model and shares the report via `navigator.share`;
+  `.desk` / `.touch` blocks in the HTML swap "drop a file" for Choose / ● Record (capture).
+  The overlay canvas sets `touch-action` per frame: `none` only while the racket line is
+  draggable, otherwise `pan-y` so swiping scrolls. Phone styles: `@media (max-width: 640px)`
+  at the end of style.css. PWA: `public/manifest.webmanifest` + `public/icons/` (no service
+  worker yet, so no offline). Playwright gotcha: `fullPage: true` screenshots drop the phone
+  emulation (shows the desktop text) — use viewport screenshots for phone checks.
+  Not hosted yet: the app needs an https address (GitHub Pages copy) to open on a phone.
+
 ## Ideas queued
 - Racket prep check measures the wrist, so a high racket head with a low wrist is graded "low"
   (seen on the lesson clip). Use the detected racket head at the prep frame when available.
 - Racket labelling mode in the labeller (handle + head points) → train a racket model.
 - Ball tracking (TrackNet-style model trained on labelled frames from Wellperion courts).
+- Pinch-zoom in the ball labeller on phones (zoom is mouse-wheel only).
 - Korean UI; drawing tools on the video; save analyses (IndexedDB); move into Reps.

@@ -2,7 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1220" />
+  <link rel="icon" href="./icons/icon.svg" type="image/svg+xml" />
   <title>Ball labelling — Swing Lab</title>
   <link rel="stylesheet" href="./src/style.css" />
   <link rel="stylesheet" href="./src/label.css" />
@@ -16,7 +18,8 @@
   <main class="lab">
     <section class="lab-main">
       <div class="drop" id="drop">
-        <p><b>Drop a match video here</b> or <label class="link">choose a file<input id="file" type="file" accept="video/*" hidden /></label></p>
+        <p class="desk"><b>Drop a match video here</b> or <label class="link">choose a file<input id="file" type="file" accept="video/*" hidden /></label></p>
+        <p class="touch"><label class="btn big">Choose a match video<input id="file-touch" type="file" accept="video/*" hidden /></label></p>
         <p class="hint">Use the camera you'll use for real (fixed, behind the back wall, 60–240 fps). Labels are saved in this browser as you go.</p>
       </div>
       <div class="view" id="view" hidden>

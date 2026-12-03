@@ -11,7 +11,7 @@ async function load(page, file) {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto('/');
-  await page.locator('#clip-main input[type=file]').setInputFiles(fx(file));
+  await page.locator('#clip-main .desk input[type=file]').setInputFiles(fx(file));
   await expect(page.locator('#clip-main .status')).toContainText('tracked', { timeout: 200_000 });
   return errors;
 }
@@ -38,7 +38,7 @@ test('swing: finds the player, the swing and the checks; saves a report', async 
 test('swing compare: reference plays in step', async ({ page }) => {
   const errors = await load(page, 'lesson.mp4');
   await page.getByRole('button', { name: /Add a reference swing/ }).click();
-  await page.locator('#clip-ref input[type=file]').setInputFiles(fx('lesson.mp4'));
+  await page.locator('#clip-ref .desk input[type=file]').setInputFiles(fx('lesson.mp4'));
   await expect(page.locator('#clip-ref .status')).toContainText('tracked', { timeout: 200_000 });
   await expect(page.locator('[data-body=swing] th', { hasText: 'Ref contact' })).toBeVisible();
   await page.locator('[data-body=swing]').getByRole('button', { name: 'Contact', exact: true }).click();

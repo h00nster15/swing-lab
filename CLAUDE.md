@@ -22,6 +22,9 @@ Owner is a squash business owner (Wellperion), not a developer. Plain language i
   path is smoothed — raw wrist jitter inflated travel ~30 %.
 - Ball labeller (label.html, src/label.js, src/lib/labels.js): frame f is shown by seeking to
   (f + 0.5) / fps; verified identical to ffmpeg frame n on the 24 fps fixture.
+- Side-by-side compare: time mapping is `src/lib/compare.js` (anchor pairs, piecewise-linear,
+  1:1 outside the anchors). Frame stepping uses the video's real fps (`detectFps` on load), not the
+  analysis fps — stepping by 1/60 on a 24 fps video made some clicks do nothing.
 
 - **Mobile (2026-12-03):** one responsive app, not a separate build. `TOUCH` in main.js
   (`pointer: coarse`) picks the Fast model and shares the report via `navigator.share`;
@@ -40,3 +43,4 @@ Owner is a squash business owner (Wellperion), not a developer. Plain language i
 - Ball tracking (TrackNet-style model trained on labelled frames from Wellperion courts).
 - Pinch-zoom in the ball labeller on phones (zoom is mouse-wheel only).
 - Korean UI; drawing tools on the video; save analyses (IndexedDB); move into Reps.
+- Compare: ghost overlay (reference skeleton drawn on top of the main video, scaled to the body).

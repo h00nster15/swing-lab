@@ -37,15 +37,52 @@ test('swing: finds the player, the swing and the checks; saves a report', async 
 
 test('swing compare: reference plays in step', async ({ page }) => {
   const errors = await load(page, 'lesson.mp4');
-  await page.getByRole('button', { name: /Add a reference swing/ }).click();
+  await expect(page.locator('[data-body=swing]').getByRole('button', { name: /Add a reference video/ })).toBeVisible();
+  await page.getByRole('button', { name: /Compare with a reference/ }).click();
+  await expect(page.getByRole('button', { name: /Compare with a reference/ })).toBeHidden();
   await page.locator('#clip-ref .desk input[type=file]').setInputFiles(fx('lesson.mp4'));
   await expect(page.locator('#clip-ref .status')).toContainText('tracked', { timeout: 200_000 });
   await expect(page.locator('[data-body=swing] th', { hasText: 'Ref contact' })).toBeVisible();
-  await page.locator('[data-body=swing]').getByRole('button', { name: 'Contact', exact: true }).click();
+  const panel = page.locator('[data-body=swing]');
+  const times = () => page.evaluate(() => [window.__swinglab.clips.main.video.currentTime, window.__swinglab.clips.ref.video.currentTime]);
+  await panel.getByRole('button', { name: 'Contact', exact: true }).click();
   await page.waitForTimeout(800);
-  const t = await page.evaluate(() => [window.__swinglab.clips.main.video.currentTime, window.__swinglab.clips.ref.video.currentTime]);
+  let t = await times();
   expect(Math.abs(t[0] - t[1])).toBeLessThan(0.05); // same video → same time when lined up at contact
   await shot(page, 'compare');
+
+  // Matching swing speed: same video, so still in step
+  await panel.getByRole('button', { name: 'Whole swing (match speed)' }).click();
+  await expect(panel).toContainText('Swing time');
+  await page.waitForTimeout(500);
+  t = await times();
+  expect(Math.abs(t[0] - t[1])).toBeLessThan(0.05);
+
+  // Nudging the reference by hand re-links it with that offset, and the offset holds when the main video moves
+  for (let k = 0; k < 5; k++) await page.locator('#r-fwd').click();
+  await expect(panel.getByRole('button', { name: 'By hand' })).toHaveClass(/active/);
+  await page.waitForTimeout(400);
+  const t1 = await times();
+  const off = t1[1] - t1[0];
+  expect(off).toBeCloseTo(5 / 24, 2); // 5 real frames of the 24 fps fixture
+  await page.locator('#fwd').click(); await page.locator('#fwd').click();
+  await page.waitForTimeout(800);
+  const t2 = await times();
+  expect(t2[0]).toBeGreaterThan(t1[0]);
+  expect(Math.abs(t2[1] - t2[0] - off)).toBeLessThan(0.02);
+
+  // Unlinked: the reference plays on its own
+  await panel.locator('#sync').uncheck();
+  await page.locator('#r-play').click();
+  await page.waitForTimeout(600);
+  const t3 = await times();
+  expect(t3[1]).toBeGreaterThan(t2[1] + 0.2);
+  expect(t3[0]).toBeCloseTo(t2[0], 3);
+  await shot(page, 'compare-manual');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(300);
+  await page.locator('#ref-transport').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: join('test-results', 'compare-phone.png') });
   expect(errors).toEqual([]);
 });
 

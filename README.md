@@ -5,11 +5,17 @@ Squash video analysis in the browser — nothing is uploaded; the video never le
 - **Swing** — tracks the body (33 points) in every frame, finds each swing and its three key
   moments (preparation, contact, follow-through), checks the basics (racket prep, getting down,
   base, staying down, balance), shows joint angles through the swing, plays a coach/pro
-  reference side by side lined up at contact, and saves a report image to send a student.
+  reference side by side, and saves a report image to send a student.
   Also the **racket angle to the floor at contact** (found by an object detector, else estimated
   from the hand; drag the line's ends to correct it) and the **swing path**: horizontal and
   vertical travel of the racket hand relative to the body, hand drop, swing direction at contact
   (high-to-low / level / low-to-high) and how far the player moved during the swing.
+- **Compare side by side** — "＋ Compare with a reference" puts a coach / pro (or an earlier) video
+  next to the main one, playing in step. Line them up **at contact**, over the **whole swing**
+  (prep, contact and follow-through all together; the reference is slowed down or sped up to match
+  the tempo), or **by hand** (step the reference with its own ⏮ ⏭ / Shift+← → / slider until both
+  show the same moment; this works even when no swing is detected). Unticking "in step" gives the
+  reference its own play button.
 - **Movement** — after clicking 4 floor points once per camera position, maps every player onto
   a top-down court: distance, speed, time on the T, front/back and left/right split, heat maps
   and trails.

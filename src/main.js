@@ -1,8 +1,10 @@
 import { analyzeVideo, autoFps, decodeAudio, seek, detectRackets } from './engine.js';
+import { detectFps } from './video.js';
 import { nearestIndex, bbox, L, pt } from './lib/pose.js';
 import { buildTracks, TRACK_NAMES, TRACK_COLORS } from './lib/tracker.js';
 import { swingFeatures, detectSwings, swingPhases, runChecks, METRICS, swingPath } from './lib/swing.js';
 import { racketAngle, racketFromHand, racketAtContact, describeAngle } from './lib/racket.js';
+import { mapTime, phaseAnchors } from './lib/compare.js';
 import { homography, CAL_POINTS } from './lib/court.js';
 import { courtPath, movementStats } from './lib/movement.js';
 import { detectHits, activity, findRallies } from './lib/rallies.js';
@@ -22,6 +24,8 @@ const S = {
   clips: {},
   showRef: false,
   sync: true,
+  align: 'contact', // how the reference is lined up: 'contact' | 'tempo' | 'manual'
+  anchor: null, // { m, r }: main and reference times picked by hand ('manual')
   loopSwing: false,
   cal: null, // { pts: [] } while the user is clicking calibration points
   courtMode: 'heat',
@@ -82,8 +86,9 @@ function setupClip(key) {
   c.canvas.addEventListener('pointerup', endDrag);
   c.canvas.addEventListener('pointercancel', endDrag);
   c.video.addEventListener('seeked', invalidate);
-  c.video.addEventListener('play', () => { if (c.key === 'main') $('#play').textContent = '⏸'; });
-  c.video.addEventListener('pause', () => { if (c.key === 'main') $('#play').textContent = '▶'; });
+  const playBtn = c.key === 'main' ? '#play' : '#r-play';
+  c.video.addEventListener('play', () => { $(playBtn).textContent = '⏸'; });
+  c.video.addEventListener('pause', () => { $(playBtn).textContent = '▶'; });
   return c;
 }
 
@@ -92,7 +97,7 @@ function status(c, text) { $('.status', c.el).textContent = text; }
 function resetClip(c) {
   c.abort?.abort();
   c.racketCache = {}; c.racketEdit = {};
-  for (const k of ['file', 'times', 'frames', 'tracks', 'feats', 'swings', 'sel', 'swingIdx', 'fps', 'audio', 'hits', 'hitsDb', 'act', 'rallyRes', 'paths', 'mstats', 'players', 'H', 'Hinv']) delete c[k];
+  for (const k of ['file', 'times', 'frames', 'tracks', 'feats', 'swings', 'sel', 'swingIdx', 'fps', 'videoFps', 'audio', 'hits', 'hitsDb', 'act', 'rallyRes', 'paths', 'mstats', 'players', 'H', 'Hinv']) delete c[k];
   if (c.url) URL.revokeObjectURL(c.url);
   c.url = null;
   c.video.removeAttribute('src');
@@ -100,6 +105,7 @@ function resetClip(c) {
   c.drop.hidden = false; c.stage.hidden = true; c.bar.hidden = true;
   $('.clip-name', c.el).textContent = '';
   status(c, '');
+  if (c.key === 'ref') { $('#ref-transport').hidden = true; S.anchor = null; if (S.align === 'manual') S.align = 'contact'; }
 }
 
 async function loadFile(c, file) {
@@ -124,11 +130,18 @@ async function loadFile(c, file) {
   c.stage.style.aspectRatio = `${c.w} / ${c.h}`;
   // Keep a portrait phone video from filling more than ~2/3 of the screen height
   c.stage.style.width = `min(100%, calc(66vh * ${(c.w / c.h).toFixed(4)}))`;
+  // The video's own frame rate, so ⏮ ⏭ move exactly one frame (analysis may sample faster or slower)
+  c.videoFps = await detectFps(c.video);
+  if (c.file !== file) return;
+  await seek(c.video, 0);
   if (c.key === 'main') {
     $('#transport').hidden = false;
     $('#scrub').max = String(c.video.duration);
     restoreCalibration(c);
     c.audioP = decodeAudio(file).then((a) => { if (c.file === file) { c.audio = a; computeRallies(c); render(); } });
+  } else {
+    $('#ref-transport').hidden = false;
+    $('#r-scrub').max = String(c.video.duration);
   }
   render();
   runAnalysis(c);
@@ -493,6 +506,12 @@ function drawAll() {
     if (document.activeElement !== scrub) scrub.value = String(m.video.currentTime);
     $('#time').textContent = `${fmtT(m.video.currentTime)} / ${fmtT(m.video.duration || 0)}`;
   }
+  const r = S.clips.ref;
+  if (S.showRef && r.url) {
+    const rs = $('#r-scrub');
+    if (document.activeElement !== rs) rs.value = String(r.video.currentTime);
+    $('#r-time').textContent = fmtT(r.video.currentTime);
+  }
   drawPanels();
 }
 
@@ -515,18 +534,45 @@ function steer() {
     }
   }
   const r = S.clips.ref;
-  if (!S.showRef || !S.sync || S.tab !== 'swing' || !r.url || r.analyzing) return;
-  const ms = m.swings?.[m.swingIdx], rs = r.swings?.[r.swingIdx];
-  if (!ms || !rs) return;
-  const target = Math.max(0, Math.min(r.video.duration, r.times[rs.contact] + (v.currentTime - m.times[ms.contact])));
-  if (v.paused) {
+  if (!refLinked() || r.analyzing) return;
+  const map = mapTime(refAnchors(), v.currentTime);
+  if (!map) return;
+  const dur = r.video.duration;
+  const target = Math.max(0, Math.min(dur, map.t));
+  const outside = map.t < 0 || map.t > dur - 0.05; // reference hasn't started yet / has finished: hold its frame
+  if (v.paused || outside) {
     if (!r.video.paused) r.video.pause();
     if (Math.abs(r.video.currentTime - target) > 0.002 && !r.video.seeking) r.video.currentTime = target;
   } else {
-    r.video.playbackRate = v.playbackRate;
-    if (r.video.paused && target < r.video.duration - 0.05) r.video.play().catch(() => {});
+    r.video.playbackRate = Math.max(0.0625, Math.min(16, v.playbackRate * map.rate));
+    if (r.video.paused) r.video.play().catch(() => {});
     if (Math.abs(r.video.currentTime - target) > 0.08 && !r.video.seeking) r.video.currentTime = target;
   }
+}
+
+const refLinked = () => S.showRef && S.sync && S.tab === 'swing' && !!S.clips.ref.url;
+
+/** Pairs of [main time, reference time] that should be on screen together. */
+function refAnchors() {
+  const m = S.clips.main, r = S.clips.ref;
+  if (S.align === 'manual') return S.anchor ? [[S.anchor.m, S.anchor.r]] : [];
+  const ms = m.swings?.[m.swingIdx], rs = r.swings?.[r.swingIdx];
+  if (!ms || !rs) return [];
+  if (S.align === 'tempo') return phaseAnchors(m.times, ms, r.times, rs);
+  return [[m.times[ms.contact], r.times[rs.contact]]];
+}
+
+/** Moves the reference by hand. While linked this re-links it at the frames now on screen. */
+function moveRef(t) {
+  const m = S.clips.main, r = S.clips.ref;
+  t = Math.max(0, Math.min(r.video.duration, t));
+  if (refLinked()) {
+    m.video.pause();
+    S.align = 'manual';
+    S.anchor = { m: m.video.currentTime, r: t };
+  }
+  r.video.pause();
+  r.video.currentTime = t;
 }
 
 let lastKey = '';
@@ -546,6 +592,7 @@ function render() {
   const refOn = S.showRef && S.tab === 'swing';
   $('#clip-ref').hidden = !refOn;
   $('#stages').classList.toggle('two', refOn);
+  $('#add-ref-top').hidden = !S.clips.main.url || S.showRef;
   if (S.tab === 'swing') { for (const c of [S.clips.main, S.showRef && S.clips.ref]) if (c?.swings?.length && !c.busy) ensureRacket(c); renderSwing(); }
   if (S.tab === 'movement') renderMovement();
   if (S.tab === 'rallies') renderRallies();
@@ -568,12 +615,13 @@ const TIPS = `<h3>Filming tips</h3><ul class="note">
 
 function renderSwing() {
   const m = S.clips.main, body = $('[data-body=swing]');
+  const cmp = m.file ? compareSection() : '';
   if (!m.tracks) {
-    body.innerHTML = `<h2>Swing analysis</h2><p class="empty">${m.file ? (m.busy ? 'Tracking the body in every frame…' : 'Press Analyse.') : 'Load a video of a player hitting — a lesson, a feed or a solo drill. Swing Lab finds each swing, its key moments, and checks the basics.'}</p>${TIPS}`;
+    body.innerHTML = `<h2>Swing analysis</h2><p class="empty">${m.file ? (m.busy ? 'Tracking the body in every frame…' : 'Press Analyse.') : 'Load a video of a player hitting — a lesson, a feed or a solo drill. Swing Lab finds each swing, its key moments, and checks the basics.'}</p>${cmp}${TIPS}`;
     return;
   }
   if (!m.tracks.length) {
-    body.innerHTML = `<h2>Swing analysis</h2><p class="empty">No one was found in this video. The whole body needs to be visible and reasonably large in the frame.</p>${TIPS}`;
+    body.innerHTML = `<h2>Swing analysis</h2><p class="empty">No one was found in this video. The whole body needs to be visible and reasonably large in the frame.</p>${cmp}${TIPS}`;
     return;
   }
   const sw = m.swings[m.swingIdx];
@@ -606,12 +654,47 @@ function renderSwing() {
     html += `<h3>Through the swing</h3><canvas id="swing-chart" class="chart"></canvas>
       <div class="legend"><span><i style="background:#38bdf8"></i>Wrist speed (left axis)</span><span><i style="background:#a3e635"></i>Front knee °</span><span><i style="background:#f472b6"></i>Elbow °</span></div>`;
   }
-  html += '<h3>Compare</h3>';
-  html += S.showRef
-    ? `<label class="row"><input type="checkbox" id="sync" ${S.sync ? 'checked' : ''}/> Keep the reference in step (lined up at contact)</label>`
-    : '<button id="add-ref">＋ Add a reference swing (coach / pro)</button>';
+  html += compareSection();
   if (sw) html += `<div class="row"><button id="report" class="primary">Save report image</button></div><p class="note">A PNG of the three key moments, checks and numbers — easy to send to a student or parent.</p>`;
   body.innerHTML = html;
+}
+
+const ALIGN = [
+  ['contact', 'At contact'],
+  ['tempo', 'Whole swing (match speed)'],
+  ['manual', 'By hand'],
+];
+
+function compareSection() {
+  let html = '<h3>Compare side by side</h3>';
+  if (!S.showRef) {
+    return html + `<button id="add-ref">＋ Add a reference video</button>
+      <p class="note">A coach or pro hitting the same shot, or an earlier video of this player. It plays next to this one, in step.</p>`;
+  }
+  const r = S.clips.ref;
+  if (!r.url) return html + '<p class="note">Load the reference video next to the main one.</p>';
+  html += `<label class="row"><input type="checkbox" id="sync" ${S.sync ? 'checked' : ''}/> Play the reference in step with this video</label>`;
+  if (!S.sync) return html + '<p class="note">Not linked: the reference has its own play button and slider.</p>';
+  html += `<p class="note">Line them up at:</p><div class="chips" style="margin-top:4px">${ALIGN.map(([k, l]) => `<button class="chip ${S.align === k ? 'active' : ''}" data-align="${k}">${l}</button>`).join('')}</div>`;
+  return html + `<p class="note">${alignNote()}</p>`;
+}
+
+function alignNote() {
+  const m = S.clips.main, r = S.clips.ref;
+  if (S.align === 'manual') {
+    return S.anchor
+      ? `Linked by hand: ${fmtT(S.anchor.m)} here = ${fmtT(S.anchor.r)} in the reference. To change it, pause, step the reference with its own ⏮ ⏭ (or Shift+← →) or slider until both show the same moment.`
+      : 'Pause both on the same moment (e.g. racket fully back), then click By hand.';
+  }
+  if (!refAnchors().length) {
+    if (m.busy || r.busy) return 'Waiting for both videos to be analysed…';
+    return 'Needs a swing found in both videos. Otherwise: step the reference with its own ⏮ ⏭ or slider until both show the same moment — that links them there.';
+  }
+  if (S.align === 'contact') return 'Both reach contact at the same moment. Step the reference with its own ⏮ ⏭ to fine-tune.';
+  const ms = m.swings[m.swingIdx], rs = r.swings[r.swingIdx];
+  const md = m.times[ms.follow] - m.times[ms.prep], rd = r.times[rs.follow] - r.times[rs.prep];
+  const how = rd < md * 0.95 ? 'slowed down to match' : rd > md * 1.05 ? 'sped up to match' : 'about the same speed';
+  return `Preparation, contact and follow-through all happen together. Swing time: this one ${md.toFixed(2)} s, reference ${rd.toFixed(2)} s — the reference is ${how}.`;
 }
 
 function swingNumbers(c, sw) {
@@ -845,14 +928,28 @@ function wire() {
   $('.close-ref').onclick = () => { resetClip(S.clips.ref); S.showRef = false; render(); };
 
   const m = () => S.clips.main;
-  const step = () => 1 / (m().fps || 30);
+  const step = () => 1 / (m().videoFps || m().fps || 30);
   $('#play').onclick = () => { const v = m().video; if (v.paused) v.play(); else v.pause(); };
   $('#back').onclick = () => { const v = m().video; v.pause(); v.currentTime = Math.max(0, v.currentTime - step()); };
   $('#fwd').onclick = () => { const v = m().video; v.pause(); v.currentTime = Math.min(v.duration, v.currentTime + step()); };
   $('#speed').onchange = (e) => { m().video.playbackRate = Number(e.target.value); };
   $('#scrub').oninput = (e) => { m().video.currentTime = Number(e.target.value); };
+  const ref = () => S.clips.ref;
+  const rstep = () => 1 / (ref().videoFps || ref().fps || 30);
+  $('#r-play').onclick = () => {
+    if (refLinked()) { $('#play').click(); return; }
+    const v = ref().video; if (v.paused) v.play(); else v.pause();
+  };
+  $('#r-back').onclick = () => moveRef(ref().video.currentTime - rstep());
+  $('#r-fwd').onclick = () => moveRef(ref().video.currentTime + rstep());
+  $('#r-scrub').oninput = (e) => moveRef(Number(e.target.value));
+  $('#r-scrub').onchange = () => render();
+  for (const id of ['#r-back', '#r-fwd']) $(id).addEventListener('click', () => render());
   document.addEventListener('keydown', (e) => {
     if (!m().url || ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName) && e.target.type !== 'range') return;
+    if (e.shiftKey && S.showRef && ref().url && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      e.preventDefault(); $(e.key === 'ArrowLeft' ? '#r-back' : '#r-fwd').click(); return;
+    }
     if (e.key === ' ') { e.preventDefault(); $('#play').click(); }
     if (e.key === 'ArrowLeft') { e.preventDefault(); $('#back').click(); }
     if (e.key === 'ArrowRight') { e.preventDefault(); $('#fwd').click(); }
@@ -865,6 +962,11 @@ function wire() {
     if (t.dataset.track != null) { c.sel = Number(t.dataset.track); computeSwing(c); jumpToSwing(c); render(); return; }
     if (t.dataset.swing != null) { c.swingIdx = Number(t.dataset.swing); jumpToSwing(c); render(); return; }
     if (t.dataset.jump) { const sw = c.swings[c.swingIdx]; c.video.pause(); c.video.currentTime = c.times[sw[t.dataset.jump]]; return; }
+    if (t.dataset.align) {
+      S.align = t.dataset.align;
+      if (S.align === 'manual') { m().video.pause(); S.anchor = { m: m().video.currentTime, r: ref().video.currentTime }; }
+      render(); return;
+    }
     if (t.dataset.mode) { S.courtMode = t.dataset.mode; render(); return; }
     if (t.dataset.heat != null) { S.heatTrack = Number(t.dataset.heat); render(); return; }
     if (t.dataset.rally != null) {
@@ -882,7 +984,7 @@ function wire() {
         c.swings[c.swingIdx] = swingPhases(c.times, c.feats, i, prev ? prev.contact : -1);
         render(); break;
       }
-      case 'add-ref': S.showRef = true; render(); break;
+      case 'add-ref': case 'add-ref-top': S.showRef = true; S.tab = 'swing'; render(); break;
       case 'report': t.disabled = true; saveReport().finally(() => { t.disabled = false; }); break;
       case 'cal-start': S.cal = { pts: [] }; c.video.pause(); render(); break;
       case 'cal-last': setCalibration(c, savedCalibration(c)); render(); break;
@@ -892,7 +994,7 @@ function wire() {
     }
   });
   document.addEventListener('change', (e) => {
-    if (e.target.id === 'sync') { S.sync = e.target.checked; invalidate(); }
+    if (e.target.id === 'sync') { S.sync = e.target.checked; if (!S.sync) S.clips.ref.video.pause(); render(); }
     if (e.target.id === 'height' || e.target.dataset.height === 'ref') {
       const c = S.clips[e.target.id === 'height' ? 'main' : 'ref'], v = Number(e.target.value);
       if (v >= 90 && v <= 230) { c.heightCm = v; localStorage.setItem(`swinglab.height.${c.key}`, String(v)); render(); }

@@ -40,6 +40,13 @@ Owner is a squash business owner (Wellperion), not a developer. Plain language i
   selected angle, so single-video code still works. `master()` is the video the play bar drives
   (the base angle in All angles); `steer()` makes the rest follow via anchors. Analyses run one at
   a time (`analysisQueue`).
+- Background on phones: a web page can't analyse while hidden (iOS freezes it, Android throttles).
+  `analyzeVideo` waits for `visibilitychange` and redoes a frame whose seek happened while hidden;
+  a GPU loss restarts the model. Screen Wake Lock while the queue is busy. Real background work
+  needs a native app (Reps).
+- Saved sessions: `src/sessions.js` (IndexedDB 'swinglab': sessions / data / files, files keyed by
+  name|size|lastModified) + pure `src/lib/session.js`. Reopening restores the analysis
+  (`restoreAnalysis`) — tracks/feats/movement are recomputed from times + frames.
 
 ## Ideas queued
 - Racket prep check measures the wrist, so a high racket head with a low wrist is graded "low"
@@ -47,5 +54,5 @@ Owner is a squash business owner (Wellperion), not a developer. Plain language i
 - Racket labelling mode in the labeller (handle + head points) → train a racket model.
 - Ball tracking (TrackNet-style model trained on labelled frames from Wellperion courts).
 - Pinch-zoom in the ball labeller on phones (zoom is mouse-wheel only).
-- Korean UI; drawing tools on the video; save analyses (IndexedDB); move into Reps.
+- Korean UI; drawing tools on the video; move into Reps.
 - Compare: ghost overlay (reference skeleton drawn on top of the main video, scaled to the body).

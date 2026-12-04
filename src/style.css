@@ -47,6 +47,18 @@ select { background: #1b2742; border: 1px solid var(--line); border-radius: 8px;
 .progress div { height: 100%; width: 0; background: var(--accent); transition: width .1s; }
 .status { font-size: 12px; }
 .ref-pick { margin-top: 8px; }
+.saved-btn { padding: 5px 12px; }
+.sessions { background: var(--card); border: 1px solid var(--accent); border-radius: 12px; padding: 12px; margin-bottom: 10px; }
+.sessions .head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.sessions .head .x { margin-left: auto; padding: 2px 8px; }
+.sessions input[type=text] { flex: 1 1 220px; min-width: 0; background: #0f1830; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+.session-list { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 6px; }
+.session-list li { display: flex; align-items: center; gap: 8px; background: #0f1830; border-radius: 8px; padding: 8px 10px; }
+.session-list li.current { outline: 1px solid var(--accent); }
+.session-list .what { flex: 1; min-width: 0; }
+.session-list .what b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-list .what small { color: var(--muted); }
+#session-msg { color: var(--good); font-size: 13px; }
 .angle-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; }
 .angle-bar .sep { flex: 1; }
 .angle-bar .chip small { color: var(--muted); }

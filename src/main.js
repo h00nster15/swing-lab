@@ -5,6 +5,8 @@ import { buildTracks, TRACK_NAMES, TRACK_COLORS } from './lib/tracker.js';
 import { swingFeatures, detectSwings, swingPhases, runChecks, METRICS, swingPath } from './lib/swing.js';
 import { racketAngle, racketFromHand, racketAtContact, describeAngle } from './lib/racket.js';
 import { mapTime, phaseAnchors } from './lib/compare.js';
+import { sessionSnapshot, defaultName, describe, fileKey } from './lib/session.js';
+import { listSessions, saveSession, openSession, deleteSession, storageNote } from './sessions.js';
 import { homography, CAL_POINTS } from './lib/court.js';
 import { courtPath, movementStats } from './lib/movement.js';
 import { detectHits, activity, findRallies } from './lib/rallies.js';
@@ -27,6 +29,8 @@ const S = {
   view: 'one', // 'one' = the selected angle with its reference, 'all' = every angle in step
   base: null, // the angle the others line up to (the first one loaded)
   hold: false, // true while the report is being drawn (stops the in-step logic moving videos)
+  session: null, // { id, name } of the saved session on screen
+  showSessions: false,
   clips: {
     get main() { return S.pairs[S.angle].main; },
     get ref() { return S.pairs[S.angle].ref; },
@@ -184,7 +188,8 @@ function resetClip(c) {
   else p.link = { align: p.link.align === 'manual' ? 'contact' : p.link.align, anchor: null };
 }
 
-async function loadFile(c, file) {
+/** Loads a video into a clip; `saved` (from a saved session) restores its analysis instead of redoing it. */
+async function loadFile(c, file, saved) {
   resetClip(c);
   c.file = file;
   c.url = URL.createObjectURL(file);
@@ -216,8 +221,25 @@ async function loadFile(c, file) {
     restoreCalibration(c);
     c.audioP = decodeAudio(file).then((a) => { if (c.file === file) { c.audio = a; computeRallies(c); render(); } });
   }
+  if (saved?.times) restoreAnalysis(c, saved); else runAnalysis(c);
   render();
-  runAnalysis(c);
+}
+
+function restoreAnalysis(c, s) {
+  Object.assign(c, { times: s.times, frames: s.frames, fps: s.fps });
+  if (s.heightCm) c.heightCm = s.heightCm;
+  c.racketEdit = s.racketEdit || {};
+  c.racketCache = s.racketCache || {};
+  c.tracks = buildTracks(c.times, c.frames);
+  c.sel = c.tracks[s.sel] ? s.sel : defaultTrack(c);
+  computeSwing(c);
+  if (s.swings) { c.swings = s.swings; c.swingIdx = Math.min(s.swingIdx ?? 0, s.swings.length - 1); }
+  if (c.key === 'main') {
+    if (s.calPts) setCalibration(c, s.calPts);
+    computeMovement(c); computeRallies(c);
+  }
+  $('.run', c.el).textContent = 'Analyse again';
+  status(c, `${c.times.length} frames at ${c.fps}/s · ${c.tracks.length} ${c.tracks.length === 1 ? 'person' : 'people'} · from your saved session`);
 }
 
 // One analysis at a time: several pose models at once would be slow and can run a phone out of memory.
@@ -230,8 +252,26 @@ function runAnalysis(c) {
   c.abort = ac;
   $('.run', c.el).hidden = true; $('.cancel', c.el).hidden = false;
   status(c, 'Waiting for the other videos to finish…');
-  analysisQueue = analysisQueue.then(() => analyse(c, ac));
+  waiting++;
+  keepAwake();
+  analysisQueue = analysisQueue.then(() => analyse(c, ac)).finally(() => { waiting--; keepAwake(); });
 }
+
+// Keep the phone's screen on while anything is being analysed (a locked phone freezes the page).
+let waiting = 0, wakeLock = null;
+async function keepAwake() {
+  const want = waiting > 0 && !document.hidden;
+  if (want && !wakeLock && navigator.wakeLock) {
+    try {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    } catch { /* not allowed (e.g. low battery) — analysis still pauses and resumes */ }
+  } else if (!want && wakeLock) {
+    wakeLock.release().catch(() => {});
+    wakeLock = null;
+  }
+}
+document.addEventListener('visibilitychange', keepAwake); // the lock is dropped in the background; take it again
 
 async function analyse(c, ac) {
   if (c.abort !== ac) return; // replaced by another file meanwhile
@@ -254,6 +294,7 @@ async function analyse(c, ac) {
   try {
     const { times, frames } = await analyzeVideo(c.video, {
       fps, model, numPoses: 2, signal: ac.signal,
+      onPause: (paused) => { if (paused) status(c, 'Paused while Swing Lab is in the background — it carries on when you come back.'); },
       onFrame: (p, _times, fr) => {
         prog.firstElementChild.style.width = pct(p);
         const el = (performance.now() - start) / 1000, left = p > 0.02 ? el / p - el : NaN;
@@ -770,6 +811,7 @@ function render() {
   if (S.tab === 'movement') renderMovement();
   if (S.tab === 'rallies') renderRallies();
   for (const p of allPairs()) renderRefPick(p.ref);
+  renderSessions();
   invalidate();
 }
 
@@ -1116,6 +1158,90 @@ function exportCsv() {
   download(new Blob([lines.join('\n')], { type: 'text/csv' }), `rallies-${m.file.name.replace(/\.[^.]+$/, '')}.csv`);
 }
 
+// ───────────────────────────── saved sessions ─────────────────────────────
+
+const LABELS = Object.fromEntries(ANGLES.map((a) => [a.key, a.label]));
+const hasVideos = () => allClips().some((c) => c.file);
+let sessionMsg = '', nameDraft = null;
+
+async function renderSessions() {
+  const box = $('#sessions');
+  box.hidden = !S.showSessions;
+  $('#sessions-btn').classList.toggle('active', S.showSessions);
+  if (!S.showSessions) return;
+  const [list, note] = await Promise.all([listSessions().catch(() => []), storageNote()]);
+  const fmtDate = (t) => new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  let html = `<div class="head"><b>Saved sessions</b><span class="note" style="margin:0">Videos, analyses and comparisons, kept in this browser on this device — nothing is uploaded.</span><button class="x" id="sessions-close" title="Close">✕</button></div>`;
+  if (hasVideos()) {
+    const name = nameDraft ?? S.session?.name ?? defaultName(sessionSnapshot(S), LABELS);
+    html += `<div class="row"><input type="text" id="session-name" value="${esc(name)}" aria-label="Session name" />
+      <button class="primary" id="session-save">${S.session ? 'Save changes' : 'Save'}</button>
+      ${S.session ? '<button id="session-save-new">Save as new</button>' : ''}
+      <button id="session-new" title="Close all videos and start again">New session</button></div>`;
+  }
+  html += list.length
+    ? `<ul class="session-list">${list.map((m) => `<li class="${m.id === S.session?.id ? 'current' : ''}"><div class="what"><b>${esc(m.name)}</b><small>${esc(m.summary || '')} · ${fmtDate(m.updated)}</small></div>
+        <button data-open="${m.id}">Open</button><button data-del="${m.id}" title="Delete this saved session">Delete</button></li>`).join('')}</ul>`
+    : '<p class="note">Nothing saved yet. Load your videos, line them up, then press Save.</p>';
+  html += `<p class="note">${note}<span id="session-msg"> ${sessionMsg}</span></p>`;
+  box.innerHTML = html;
+}
+
+async function saveCurrent(asNew) {
+  if (allClips().some((c) => c.busy)) { sessionMsg = 'Wait for the analysis to finish, then save.'; renderSessions(); return; }
+  const snapshot = sessionSnapshot(S);
+  const files = new Map(allClips().filter((c) => c.file).map((c) => [fileKey(c.file), c.file]));
+  const name = ($('#session-name')?.value || '').trim() || defaultName(snapshot, LABELS);
+  sessionMsg = 'Saving…'; renderSessions();
+  try {
+    const meta = await saveSession({ id: asNew ? null : S.session?.id, name, summary: describe(snapshot, LABELS), snapshot, files });
+    S.session = { id: meta.id, name: meta.name };
+    nameDraft = null;
+    sessionMsg = '✓ Saved.';
+  } catch (e) {
+    console.error(e);
+    sessionMsg = `Couldn't save: ${e.message}`;
+  }
+  renderSessions();
+}
+
+async function openSaved(id) {
+  if (hasVideos() && !confirm('Open this saved session? The videos on screen now will be closed (save them first if you want to keep them).')) return;
+  const { meta, snapshot, files } = await openSession(id);
+  clearAll();
+  const jobs = [];
+  for (const [k, sp] of Object.entries(snapshot.pairs)) {
+    const p = S.pairs[k];
+    if (!p) continue;
+    for (const role of ['main', 'ref']) {
+      const s = sp[role], f = s && files.get(s.fileKey);
+      if (f) jobs.push(loadFile(p[role], f, s));
+    }
+  }
+  await Promise.all(jobs);
+  for (const [k, sp] of Object.entries(snapshot.pairs)) {
+    const p = S.pairs[k];
+    if (p) Object.assign(p, { showRef: sp.showRef && !!p.ref.file, sync: sp.sync, align: sp.align, anchor: sp.anchor, link: sp.link });
+  }
+  if (snapshot.base && S.pairs[snapshot.base]?.main.url) S.base = snapshot.base;
+  S.angle = S.pairs[snapshot.angle] ? snapshot.angle : 'left';
+  S.view = snapshot.view || 'one';
+  S.tab = 'swing';
+  S.session = { id: meta.id, name: meta.name };
+  S.showSessions = false;
+  nameDraft = null; sessionMsg = '';
+  render();
+  const sw = master().swings?.[master().swingIdx];
+  if (sw) jumpToSwing(master());
+}
+
+function clearAll() {
+  pauseAll();
+  for (const c of allClips()) resetClip(c);
+  for (const p of allPairs()) Object.assign(p, { showRef: false, sync: true, align: 'contact', anchor: null, link: { align: 'contact', anchor: null } });
+  S.base = null; S.view = 'one'; S.angle = 'left'; S.session = null;
+}
+
 // ───────────────────────────── events ─────────────────────────────
 
 function wire() {
@@ -1152,6 +1278,14 @@ function wire() {
     const t = e.target.closest('button, tr[data-rally], canvas.chart, canvas.timeline');
     if (!t) return;
     const c = clipById(t.dataset.clip) || S.clips.main;
+    if (t.dataset.open) { openSaved(t.dataset.open); return; }
+    if (t.dataset.del) {
+      const name = t.closest('li')?.querySelector('b')?.textContent;
+      if (confirm(`Delete "${name}"? Its videos and analysis are removed from this device (the original video files on your phone or computer are not touched).`)) {
+        deleteSession(t.dataset.del).then(() => { if (S.session?.id === t.dataset.del) S.session = null; sessionMsg = 'Deleted.'; renderSessions(); });
+      }
+      return;
+    }
     if (t.dataset.angle) { pauseAll(); S.angle = t.dataset.angle; S.cal = null; render(); return; }
     if (t.dataset.view) { pauseAll(); S.view = t.dataset.view; render(); return; }
     if (t.dataset.track != null) { c.sel = Number(t.dataset.track); computeSwing(c); jumpToSwing(c); render(); return; }
@@ -1202,6 +1336,13 @@ function wire() {
       case 'cal-undo': S.cal.pts.pop(); render(); break;
       case 'cal-cancel': S.cal = null; render(); break;
       case 'csv': exportCsv(); break;
+      case 'sessions-btn': S.showSessions = !S.showSessions; sessionMsg = ''; renderSessions(); break;
+      case 'sessions-close': S.showSessions = false; renderSessions(); break;
+      case 'session-save': saveCurrent(false); break;
+      case 'session-save-new': saveCurrent(true); break;
+      case 'session-new':
+        if (confirm('Close all videos and start a new session? Anything not saved is lost.')) { clearAll(); nameDraft = null; sessionMsg = ''; render(); }
+        break;
     }
   });
   document.addEventListener('change', (e) => {
@@ -1214,6 +1355,7 @@ function wire() {
   });
   let tune;
   document.addEventListener('input', (e) => {
+    if (e.target.id === 'session-name') { nameDraft = e.target.value; return; }
     if (e.target.id !== 'ratio' && e.target.id !== 'gap') return;
     if (e.target.id === 'ratio') S.ratioDb = 24 - Number(e.target.value);
     if (e.target.id === 'gap') S.maxGap = Number(e.target.value);

@@ -28,6 +28,17 @@ async function createLandmarker(model, numPoses) {
   }
 }
 
+/** Resolves when the page is visible again (or the signal aborts). */
+function whenVisible(signal) {
+  return new Promise((resolve) => {
+    const done = () => { document.removeEventListener('visibilitychange', check); signal?.removeEventListener('abort', done); resolve(); };
+    const check = () => { if (!document.hidden) done(); };
+    document.addEventListener('visibilitychange', check);
+    signal?.addEventListener('abort', done);
+    check();
+  });
+}
+
 /** Samples per second to analyse when the user leaves it on Auto. */
 export function autoFps(duration) {
   return duration <= 15 ? 60 : duration <= 90 ? 30 : 10;
@@ -37,18 +48,36 @@ export function autoFps(duration) {
  * Detects up to `numPoses` people every 1/fps seconds.
  * @returns {Promise<{times:number[], frames:Float32Array[][]}>}
  */
-export async function analyzeVideo(video, { fps, model = 'full', numPoses = 2, onFrame, signal }) {
-  const lm = await createLandmarker(model, numPoses);
+export async function analyzeVideo(video, { fps, model = 'full', numPoses = 2, onFrame, onPause, signal }) {
+  let lm = await createLandmarker(model, numPoses);
   const step = 1 / fps, dur = video.duration;
   const times = [], frames = [];
   let ts = 0;
   try {
     for (let i = 0; i * step < dur - 1e-3; i++) {
       if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
+      // Phones freeze or throttle a page in the background: wait until it's back, then carry on
+      if (document.hidden) {
+        onPause?.(true);
+        await whenVisible(signal);
+        onPause?.(false);
+        if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
+      }
       const t = i * step;
       await seek(video, t);
+      if (document.hidden) { i--; continue; } // hidden mid-seek: the frame may not be ready, redo it
       ts += Math.max(1, Math.round(step * 1000)); // VIDEO mode needs strictly increasing timestamps
-      const r = lm.detectForVideo(video, ts);
+      let r;
+      try {
+        r = lm.detectForVideo(video, ts);
+      } catch (e) {
+        // The phone can drop the GPU while the page is away: start a fresh model and try the frame again
+        console.warn('pose model failed, restarting it', e);
+        try { lm.close(); } catch { /* already gone */ }
+        lm = await createLandmarker(model, numPoses);
+        ts += 1000;
+        r = lm.detectForVideo(video, ts);
+      }
       times.push(t);
       frames.push(r.landmarks.map((l, k) => packPose(l, r.worldLandmarks?.[k])));
       onFrame?.(t / dur, times, frames);

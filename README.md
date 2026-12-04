@@ -21,6 +21,10 @@ Squash video analysis in the browser — nothing is uploaded; the video never le
   plays every angle in a grid, in step, with each reference underneath. Angles line up to the first
   one loaded: at contact (exact for cameras filming the same swing), over the whole swing, or by
   hand. Videos are analysed one after another.
+- **Saved sessions** — "📁 Saved" keeps the videos, analyses, references and line-ups in this
+  browser on this device (IndexedDB; nothing is uploaded) and reopens them later without analysing
+  again. A video used by several sessions is stored once; deleting a session removes videos no
+  other session uses. Saved on a phone = only on that phone.
 - **Movement** — after clicking 4 floor points once per camera position, maps every player onto
   a top-down court: distance, speed, time on the T, front/back and left/right split, heat maps
   and trails.
@@ -40,6 +44,9 @@ The same app works on phones and tablets (no separate app to install):
 
 - **Choose a video** from the gallery or **● Record** straight from the camera.
 - One-column layout, big buttons; the playback slider gets its own row.
+- If you switch apps or lock the phone during analysis, it pauses and carries on from the same
+  frame when you come back (phones freeze web pages in the background); the screen is kept awake
+  while analysing.
 - Phones start on the **Fast** pose model (several times quicker, far less memory). Switch to
   Accurate for a short clip if you want; analysis is slower on a phone than on a computer.
 - Swipe on the video to scroll the page; at contact the racket line's ends can be dragged with a finger.

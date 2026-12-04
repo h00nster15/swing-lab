@@ -138,6 +138,71 @@ test('camera angles: each angle with its own reference, all angles in step', asy
   expect(errors).toEqual([]);
 });
 
+const setHidden = (page, hidden) => page.evaluate((h) => {
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => h });
+  document.dispatchEvent(new Event('visibilitychange'));
+}, hidden);
+
+test('phone: analysis pauses in the background and carries on from the same frame', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto('/');
+  await page.locator('#clip-left-main .desk input[type=file]').setInputFiles(fx('lesson.mp4'));
+  const st = page.locator('#clip-left-main .status');
+  await expect(st).toContainText('Tracking bodies', { timeout: 60_000 });
+  await page.waitForTimeout(1500);
+  await setHidden(page, true);
+  await expect(st).toContainText('Paused', { timeout: 10_000 });
+  const bar = page.locator('#clip-left-main .progress div');
+  const w1 = await bar.evaluate((el) => el.style.width);
+  await page.waitForTimeout(2000);
+  expect(await bar.evaluate((el) => el.style.width)).toBe(w1); // nothing happens while away
+  await setHidden(page, false);
+  await expect(st).toContainText('tracked', { timeout: 200_000 });
+  const times = await page.evaluate(() => window.__swinglab.clips.main.times);
+  expect(times.length).toBe(243); // same frames as an uninterrupted run: none skipped or doubled
+  for (let i = 1; i < times.length; i++) expect(times[i] - times[i - 1]).toBeCloseTo(1 / 60, 6);
+  expect(errors).toEqual([]);
+});
+
+test('saved sessions: save, reopen after a reload without re-analysing, delete', async ({ page }) => {
+  const errors = await load(page, 'lesson.mp4');
+  page.on('dialog', (d) => d.accept());
+  await page.getByRole('button', { name: /Compare with a reference/ }).click();
+  await page.locator('#clip-left-ref .desk input[type=file]').setInputFiles(fx('lesson.mp4'));
+  await expect(page.locator('#clip-left-ref .status')).toContainText('tracked', { timeout: 200_000 });
+  for (let k = 0; k < 3; k++) await page.locator('#clip-left-ref .ctl-fwd').click(); // line up by hand
+  await page.waitForTimeout(400);
+
+  await page.locator('#sessions-btn').click();
+  await page.locator('#session-name').fill('Test session');
+  await page.locator('#session-save').click();
+  await expect(page.locator('#sessions')).toContainText('Saved.');
+  await expect(page.locator('.session-list')).toContainText('Test session');
+  await expect(page.locator('.session-list')).toContainText('Left side + reference');
+
+  await page.reload();
+  await page.locator('#sessions-btn').click();
+  await page.locator('.session-list li', { hasText: 'Test session' }).getByRole('button', { name: 'Open' }).click();
+  await expect(page.locator('#clip-left-main .status')).toContainText('from your saved session');
+  await expect(page.locator('#clip-left-ref .status')).toContainText('from your saved session');
+  await expect(page.locator('#clip-left-ref')).toBeVisible();
+  const p = await page.evaluate(() => { const p = window.__swinglab.pairs.left; return { align: p.align, anchor: p.anchor, n: p.main.times.length }; });
+  expect(p.align).toBe('manual');
+  expect(p.anchor.r - p.anchor.m).toBeCloseTo(3 / 24, 2);
+  expect(p.n).toBe(243);
+  await page.locator('#fwd').click();
+  await page.waitForTimeout(800);
+  const [m, r] = await page.evaluate(() => [window.__swinglab.clips.main.video.currentTime, window.__swinglab.clips.ref.video.currentTime]);
+  expect(r - m).toBeCloseTo(3 / 24, 2); // the hand line-up came back too
+  await shot(page, 'session-reopened');
+
+  await page.locator('#sessions-btn').click();
+  await page.locator('.session-list li', { hasText: 'Test session' }).getByRole('button', { name: 'Delete' }).click();
+  await expect(page.locator('#sessions')).toContainText('Nothing saved yet');
+  expect(errors).toEqual([]);
+});
+
 test('movement: calibrate and get court stats', async ({ page }) => {
   const errors = await load(page, 'lesson.mp4');
   await page.getByRole('tab', { name: 'Movement' }).click();

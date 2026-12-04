@@ -2,7 +2,8 @@ import { analyzeVideo, autoFps, decodeAudio, seek, detectRackets } from './engin
 import { detectFps } from './video.js';
 import { nearestIndex, bbox, L, pt } from './lib/pose.js';
 import { buildTracks, TRACK_NAMES, TRACK_COLORS } from './lib/tracker.js';
-import { swingFeatures, detectSwings, swingPhases, runChecks, METRICS, swingPath } from './lib/swing.js';
+import { swingFeatures, detectSwings, runChecks, METRICS, swingPath, setPhase, resetPhases, addSwing, PHASE_KEYS, PHASE_NAMES } from './lib/swing.js';
+import { IDEAL, poseAt, loopU, syncedU } from './lib/ideal.js';
 import { racketAngle, racketFromHand, racketAtContact, describeAngle } from './lib/racket.js';
 import { mapTime, phaseAnchors } from './lib/compare.js';
 import { sessionSnapshot, defaultName, describe, fileKey } from './lib/session.js';
@@ -10,7 +11,7 @@ import { listSessions, saveSession, openSession, deleteSession, storageNote } fr
 import { homography, CAL_POINTS } from './lib/court.js';
 import { courtPath, movementStats } from './lib/movement.js';
 import { detectHits, activity, findRallies } from './lib/rallies.js';
-import { fit, drawPose, drawCourtLines, drawCalPoints, drawChart, drawCourtMap, drawTimeline } from './draw.js';
+import { fit, drawPose, drawCourtLines, drawCalPoints, drawChart, drawCourtMap, drawTimeline, drawIdeal } from './draw.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -36,6 +37,9 @@ const S = {
     get ref() { return S.pairs[S.angle].ref; },
   },
   loopSwing: false,
+  idealShot: localStorage.getItem('swinglab.idealShot') || 'forehand',
+  idealFlip: localStorage.getItem('swinglab.idealFlip') === '1',
+  phaseMsg: null, // { text, error } after setting a key moment by hand
   cal: null, // { pts: [] } while the user is clicking calibration points
   courtMode: 'heat',
   heatTrack: 0,
@@ -592,6 +596,11 @@ function drawPanels() {
   const m = S.clips.main;
   const t = m.video.currentTime;
   if (S.tab === 'swing') {
+    const sw0 = m.swings?.[m.swingIdx], rows = $$('table.phases tr');
+    if (sw0 && rows.length && m.times) {
+      const i = nearestIndex(m.times, t);
+      rows.forEach((tr, k) => tr.classList.toggle('here', i === sw0[PHASE_KEYS[k]]));
+    }
     const cv = $('#swing-chart');
     if (cv && m.feats) {
       const sw = m.swings[m.swingIdx];
@@ -761,6 +770,7 @@ function tick() {
   steer();
   const key = `${S.tab}|${visibleClips().map((c) => c.video.currentTime).join(',')}|${S.dirty}|${innerWidth}`;
   if (key !== lastKey) { lastKey = key; drawAll(); }
+  drawIdealPanel(performance.now());
   requestAnimationFrame(tick);
 }
 
@@ -828,11 +838,64 @@ const TIPS = `<h3>Filming tips</h3><ul class="note">
 <li>Phone in landscape, held still or on a tripod. 60 fps or slow-motion if your phone has it.</li>
 <li>Good light; avoid filming into windows.</li></ul>`;
 
+/** The three key moments: where they are, who chose them, and buttons to choose them yourself. */
+function phasePicker(c, sw) {
+  const picked = sw.picked || {};
+  const i = c.times?.length ? nearestIndex(c.times, c.video.currentTime) : -1;
+  const rows = PHASE_KEYS.map((k) => `<tr class="${i === sw[k] ? 'here' : ''}">
+      <td><button class="linkish" data-jump="${k}" title="Show this moment">${PHASE_NAMES[k]}</button></td>
+      <td class="mono">${fmtT(c.times[sw[k]])}</td>
+      <td><span class="who ${picked[k] ? 'you' : 'auto'}">${picked[k] ? 'set by you' : 'auto'}</span></td>
+      <td><button data-set-phase="${k}" title="Make the frame on screen the ${PHASE_NAMES[k].toLowerCase()}">Set to this frame</button></td></tr>`).join('');
+  const anyPicked = PHASE_KEYS.some((k) => picked[k]);
+  return `<h3>Preparation · Contact · Follow-through</h3>
+    <p class="note">Found automatically. To choose one yourself, step the video to the frame you want (⏮ ⏭ or ← →), then press <b>Set to this frame</b>. Keys: <b>P</b> preparation · <b>C</b> contact · <b>F</b> follow-through.</p>
+    <table class="phases">${rows}</table>${phaseMsgHtml()}
+    <div class="row">
+      <button id="loop" class="${S.loopSwing ? 'active' : ''}">⟲ Loop this swing</button>
+      ${anyPicked && sw.auto ? '<button id="reset-phases" title="Go back to the moments the app found">↺ Back to automatic</button>' : ''}
+      <button id="add-swing" title="For a swing the app missed: move the video to its contact, then press this">＋ New swing here</button>
+      <button id="del-swing" title="Remove this swing (e.g. not a real shot)">✕ Delete swing</button>
+    </div>`;
+}
+
+function phaseMsgHtml() {
+  const msg = S.phaseMsg;
+  return msg ? `<p class="phase-msg ${msg.error ? 'err' : ''}">${esc(msg.text)}</p>` : '';
+}
+
+/** The animated model swing. `synced`: it follows the video through the selected swing. */
+function idealSection(synced) {
+  const shot = S.idealShot;
+  return `<h3>Ideal swing</h3>
+    <div class="row chips">${Object.entries(IDEAL).map(([k, v]) => `<button class="chip ${k === shot ? 'active' : ''}" data-shot="${k}">${v.name}</button>`).join('')}
+      <button class="chip" id="ideal-flip" title="Face the other way, to match your video">⇄ Flip</button></div>
+    <canvas id="ideal" class="ideal"></canvas>
+    <p class="note" id="ideal-cue"></p>
+    <p class="note">${synced ? 'Moves in step with the video through this swing: preparation, contact and follow-through line up with the moments above. Outside the swing it plays on its own.' : 'A model drive, side-on, front wall on the right. Once a swing is found it moves in step with your video.'} Model positions, not a measurement.</p>`;
+}
+
+/** Draws the model swing every frame (it keeps moving even while the video is paused outside the swing). */
+function drawIdealPanel(now) {
+  const cv = $('#ideal');
+  if (!cv || S.tab !== 'swing' || !cv.clientWidth) return;
+  const m = S.clips.main, sw = m.swings?.[m.swingIdx];
+  let u = null;
+  if (sw && m.times) u = syncedU(m.video.currentTime, { prep: m.times[sw.prep], contact: m.times[sw.contact], follow: m.times[sw.follow] });
+  const synced = u != null;
+  if (!synced) u = loopU(now / 1000);
+  const pose = poseAt(S.idealShot, u);
+  drawIdeal(cv, pose, { flip: S.idealFlip, lefty: S.hand === 'left', synced, u });
+  const cue = $('#ideal-cue');
+  const text = `${PHASE_NAMES[pose.phase] || 'Ready'} — ${IDEAL[S.idealShot].cues[pose.phase]}`;
+  if (cue && cue.textContent !== text) cue.textContent = text;
+}
+
 function renderSwing() {
   const m = S.clips.main, body = $('[data-body=swing]');
   const cmp = (m.file ? compareSection() : '') + angleSection();
   if (!m.tracks) {
-    body.innerHTML = `<h2>Swing analysis</h2><p class="empty">${m.file ? (m.busy ? 'Tracking the body in every frame…' : 'Press Analyse.') : 'Load a video of a player hitting — a lesson, a feed or a solo drill. Swing Lab finds each swing, its key moments, and checks the basics.'}</p>${cmp}${TIPS}`;
+    body.innerHTML = `<h2>Swing analysis</h2><p class="empty">${m.file ? (m.busy ? 'Tracking the body in every frame…' : 'Press Analyse.') : 'Load a video of a player hitting — a lesson, a feed or a solo drill. Swing Lab finds each swing, its key moments, and checks the basics.'}</p>${idealSection(false)}${cmp}${TIPS}`;
     return;
   }
   if (!m.tracks.length) {
@@ -846,14 +909,11 @@ function renderSwing() {
   html += `<h3>Swings found: ${m.swings.length}</h3>`;
   if (!sw) {
     html += '<p class="empty">No clear swing found for this player. The hitting arm must be visible; try Detail 60 and the Accurate model, or pick the other player.</p>';
+    html += `<div class="row"><button id="add-swing" title="Move the video to the moment the racket hits the ball, then press this">＋ Add a swing — contact at this frame</button></div>${phaseMsgHtml()}`;
+    html += idealSection(false);
   } else {
     html += swingChips(m);
-    html += `<div class="row">
-      <button data-jump="prep">Preparation</button><button data-jump="contact">Contact</button><button data-jump="follow">Follow-through</button>
-    </div><div class="row">
-      <button id="loop" class="${S.loopSwing ? 'active' : ''}">⟲ Loop this swing</button>
-      <button id="set-contact" title="Move the contact moment to the frame on screen">Set contact to this frame</button>
-    </div>`;
+    html += phasePicker(m, sw);
     const checks = runChecks(m.feats, sw);
     html += `<h3>Checks</h3><ul class="checks">${checks.map((ck) => `<li><span class="badge ${ck.grade}">${{ good: '✓', ok: '~', work: '!', na: '?' }[ck.grade]}</span>
       <div class="t">${ck.title}<span>${ck.v != null && Number.isFinite(ck.v) ? ck.fmt(ck.v) : 'not visible'}</span></div>
@@ -861,11 +921,12 @@ function renderSwing() {
       <p class="note">Starter guidelines from body angles in 2D video — a prompt for the coach, not a verdict.</p>`;
     const at = (c, s, k) => { const f = c.feats[s[k]]; return f; };
     html += racketSection(m, sw, rsw ? r : null, rsw);
-    html += `<h3>Key moments</h3><table class="metrics"><thead><tr><th></th><th>Prep</th><th>Contact</th><th>Follow</th>${rsw ? '<th>Ref contact</th>' : ''}</tr></thead><tbody>
+    html += `<h3>Numbers at each moment</h3><table class="metrics"><thead><tr><th></th><th>Prep</th><th>Contact</th><th>Follow</th>${rsw ? '<th>Ref contact</th>' : ''}</tr></thead><tbody>
       ${METRICS.map((mt) => {
         const cell = (f) => (f && Number.isFinite(f[mt.key]) ? mt.fmt(f[mt.key]) : '–');
         return `<tr><td>${mt.label}</td><td>${cell(at(m, sw, 'prep'))}</td><td>${cell(at(m, sw, 'contact'))}</td><td>${cell(at(m, sw, 'follow'))}</td>${rsw ? `<td class="ref">${cell(at(r, rsw, 'contact'))}</td>` : ''}</tr>`;
       }).join('')}</tbody></table>`;
+    html += idealSection(true);
     html += `<h3>Through the swing</h3><canvas id="swing-chart" class="chart"></canvas>
       <div class="legend"><span><i style="background:#38bdf8"></i>Wrist speed (left axis)</span><span><i style="background:#a3e635"></i>Front knee °</span><span><i style="background:#f472b6"></i>Elbow °</span></div>`;
   }
@@ -1270,6 +1331,8 @@ function wire() {
       e.preventDefault(); $(e.key === 'ArrowLeft' ? '.ctl-back' : '.ctl-fwd', r.el).click(); return;
     }
     if (e.key === ' ') { e.preventDefault(); $('#play').click(); }
+    const ph = { p: 'prep', c: 'contact', f: 'follow' }[e.key.toLowerCase()];
+    if (ph && S.tab === 'swing' && !e.ctrlKey && !e.metaKey && !e.altKey && S.clips.main.swings?.[S.clips.main.swingIdx]) { e.preventDefault(); pickPhase(S.clips.main, ph); }
     if (e.key === 'ArrowLeft') { e.preventDefault(); $('#back').click(); }
     if (e.key === 'ArrowRight') { e.preventDefault(); $('#fwd').click(); }
   });
@@ -1292,11 +1355,14 @@ function wire() {
     if (t.dataset.swing != null) {
       const k = Number(t.dataset.swing);
       c.swingIdx = k;
+      S.phaseMsg = null;
       // Same swing number on the other angles (right for cameras filming the same moment)
       if (c.key === 'main') for (const p of allPairs()) if (p.main !== c && p.main.swings?.length > k) p.main.swingIdx = k;
       jumpToSwing(c); render(); return;
     }
     if (t.dataset.jump) { const sw = c.swings[c.swingIdx]; showAt(c, c.times[sw[t.dataset.jump]]); return; }
+    if (t.dataset.setPhase) { pickPhase(c, t.dataset.setPhase); return; }
+    if (t.dataset.shot) { S.idealShot = t.dataset.shot; localStorage.setItem('swinglab.idealShot', S.idealShot); render(); return; }
     if (t.dataset.align) {
       const p = P();
       p.align = t.dataset.align;
@@ -1321,11 +1387,26 @@ function wire() {
     if (t.matches('canvas.timeline')) { c.video.currentTime = (e.offsetX / t.clientWidth) * c.video.duration; return; }
     switch (t.id) {
       case 'loop': S.loopSwing = !S.loopSwing; if (S.loopSwing) { jumpToSwing(c); master().video.play(); } render(); break;
-      case 'set-contact': {
-        const i = nearestIndex(c.times, c.video.currentTime), prev = c.swings[c.swingIdx - 1];
-        c.swings[c.swingIdx] = swingPhases(c.times, c.feats, i, prev ? prev.contact : -1);
+      case 'reset-phases':
+        c.swings[c.swingIdx] = resetPhases(c.swings[c.swingIdx]);
+        S.phaseMsg = { text: 'Back to the moments the app found.' };
+        render(); break;
+      case 'add-swing': {
+        c.video.pause();
+        const res = addSwing(c.times, c.feats, c.swings || [], nearestIndex(c.times, c.video.currentTime));
+        if (res.error) S.phaseMsg = { text: res.error, error: true };
+        else { c.swings = res.swings; c.swingIdx = res.index; S.phaseMsg = { text: `Swing ${res.index + 1} added with its contact here. Set its preparation and follow-through if needed.` }; }
         render(); break;
       }
+      case 'del-swing':
+        if (confirm(`Delete swing ${c.swingIdx + 1}?`)) {
+          c.swings.splice(c.swingIdx, 1);
+          c.swingIdx = Math.min(c.swingIdx, c.swings.length - 1);
+          S.phaseMsg = null;
+          render();
+        }
+        break;
+      case 'ideal-flip': S.idealFlip = !S.idealFlip; localStorage.setItem('swinglab.idealFlip', S.idealFlip ? '1' : '0'); break;
       case 'add-ref': P().showRef = true; S.tab = 'swing'; render(); break;
       case 'report':
         t.disabled = true; S.hold = true; pauseAll();
@@ -1372,6 +1453,22 @@ function wire() {
 }
 
 function pauseAll() { for (const c of allClips()) if (!c.analyzing) c.video.pause(); }
+
+/** Makes the frame on screen this swing's preparation / contact / follow-through. */
+function pickPhase(c, key) {
+  const sw = c.swings?.[c.swingIdx];
+  if (!sw || !c.times) return;
+  c.video.pause();
+  const i = nearestIndex(c.times, c.video.currentTime);
+  const prev = c.swings[c.swingIdx - 1], next = c.swings[c.swingIdx + 1];
+  const res = setPhase(c.times, c.feats, sw, key, i, { prevContact: prev ? prev.contact : -1, nextContact: next ? next.contact : Infinity });
+  if (res.error) S.phaseMsg = { text: res.error, error: true };
+  else {
+    c.swings[c.swingIdx] = res.swing;
+    S.phaseMsg = { text: `${PHASE_NAMES[key]} set to ${fmtT(c.times[i])}.${key === 'contact' ? ' Moments you didn’t set were found again around it.' : ''}` };
+  }
+  render();
+}
 
 function jumpToSwing(c) {
   const sw = c.swings?.[c.swingIdx];

@@ -220,3 +220,56 @@ export const METRICS = [
   { key: 'separation', label: 'Shoulder–hip turn', fmt: (v) => `${v.toFixed(0)}°` },
   { key: 'speed', label: 'Wrist speed (torso/s)', fmt: (v) => v.toFixed(1) },
 ];
+
+// ───────────── Choosing the key moments by hand ─────────────
+
+export const PHASE_KEYS = ['prep', 'contact', 'follow'];
+export const PHASE_NAMES = { prep: 'Preparation', contact: 'Contact', follow: 'Follow-through' };
+
+/**
+ * Sets one key moment of a swing to frame i. Returns { swing } or { error }.
+ * The moments must stay in order (prep < contact < follow) and the contact must stay between the
+ * neighbouring swings' contacts. Moving the contact re-finds the moments the user hasn't picked;
+ * moments the user picked are kept while they are still on the right side of the new contact.
+ * `swing.picked` marks the hand-picked moments; `swing.auto` keeps what the app found, for Reset.
+ */
+export function setPhase(times, feats, sw, key, i, { prevContact = -1, nextContact = Infinity } = {}) {
+  if (!PHASE_KEYS.includes(key) || !(i >= 0 && i < times.length)) return { error: 'That frame is outside the video.' };
+  const picked = { ...(sw.picked || {}) };
+  const auto = sw.auto || { prep: sw.prep, contact: sw.contact, follow: sw.follow };
+  if (key === 'contact') {
+    if (i <= prevContact) return { error: 'Contact can’t be before the previous swing’s contact.' };
+    if (i >= nextContact) return { error: 'Contact can’t be after the next swing’s contact.' };
+    const fresh = swingPhases(times, feats, i, prevContact);
+    const out = { ...sw, ...fresh, auto, picked: { ...picked, contact: true } };
+    if (picked.prep && sw.prep < i) out.prep = sw.prep; else delete out.picked.prep;
+    if (picked.follow && sw.follow > i) out.follow = sw.follow; else delete out.picked.follow;
+    return { swing: out };
+  }
+  if (key === 'prep' && i >= sw.contact) return { error: 'Preparation has to come before contact.' };
+  if (key === 'prep' && i <= prevContact) return { error: 'Preparation can’t be before the previous swing’s contact.' };
+  if (key === 'follow' && i <= sw.contact) return { error: 'Follow-through has to come after contact.' };
+  if (key === 'follow' && i >= nextContact) return { error: 'Follow-through can’t be after the next swing’s contact.' };
+  return { swing: { ...sw, [key]: i, auto, picked: { ...picked, [key]: true } } };
+}
+
+/** The swing as the app found it, before any hand-picked moments. */
+export function resetPhases(sw) {
+  if (!sw.auto) return sw;
+  const { auto, picked, ...rest } = sw;
+  return { ...rest, ...auto };
+}
+
+/** Adds a swing with its contact at frame i (for one the app missed). Returns { swings, index } or { error }. */
+export function addSwing(times, feats, swings, i, { minGap = 0.15 } = {}) {
+  if (!(i >= 0 && i < times.length)) return { error: 'That frame is outside the video.' };
+  if (swings.some((s) => Math.abs(times[s.contact] - times[i]) < minGap)) return { error: 'There is already a swing with its contact at this moment.' };
+  const index = swings.filter((s) => s.contact < i).length;
+  const prev = swings[index - 1];
+  const sw = swingPhases(times, feats, i, prev ? prev.contact : -1);
+  const next = swings[index];
+  if (next && sw.follow >= next.contact) sw.follow = Math.max(i + 1, next.contact - 1);
+  sw.picked = { contact: true };
+  sw.added = true;
+  return { swings: [...swings.slice(0, index), sw, ...swings.slice(index)], index };
+}

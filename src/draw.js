@@ -205,3 +205,73 @@ export function drawTimeline(canvas, { duration, rallies, hits, playhead, select
   for (const hit of hits) ctx.fillRect(X(hit.t), h - 6, 1, 6);
   if (playhead != null) { ctx.fillStyle = '#facc15'; ctx.fillRect(X(playhead) - 1, 0, 2, h); }
 }
+
+/**
+ * The model swing (see lib/ideal.js), side-on: front wall on the right (left when flipped).
+ * u = position along the keys (0 ready, 1 prep, 2 contact, 3 follow, 4 ready).
+ */
+export function drawIdeal(canvas, pose, { flip = false, synced = false, u = 0 } = {}) {
+  const { ctx, w, h } = fit(canvas);
+  // Scene: about 2.5 m wide, 2.4 m tall
+  const s = Math.min(w / 2.5, (h - 62) / 2.3); // leave room for the label and bar on top
+  const ox = flip ? w / 2 + 0.3 * s : w / 2 - 0.3 * s, oy = h - 12;
+  const P = ([x, y]) => [ox + (flip ? -x : x) * s, oy - y * s];
+  ctx.save();
+  // Floor and front wall (with the tin)
+  ctx.strokeStyle = '#22304d'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(0, oy); ctx.lineTo(w, oy); ctx.stroke();
+  const wx = P([1.42, 0])[0];
+  ctx.strokeStyle = '#334155'; ctx.beginPath(); ctx.moveTo(wx, oy); ctx.lineTo(wx, 0); ctx.stroke();
+  ctx.fillStyle = 'rgba(239,68,68,.55)'; ctx.fillRect(flip ? wx - 6 : wx, oy - 0.48 * s, 6, 0.48 * s);
+  // Shoulder-height guide while preparing (the wrist should be above it)
+  if (pose.phase === 'prep') {
+    const ys = P(pose.neck)[1];
+    ctx.setLineDash([4, 4]); ctx.strokeStyle = 'rgba(250,204,21,.5)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(0, ys); ctx.lineTo(w, ys); ctx.stroke(); ctx.setLineDash([]);
+  }
+  const line = (pts, color, width) => {
+    ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.beginPath();
+    pts.map(P).forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    ctx.stroke();
+  };
+  const far = '#475569', near = '#e2e8f0', arm = '#38bdf8';
+  // Far side first: back leg and free arm
+  line([pose.hip, pose.kneeB, pose.ankleB, pose.toeB], far, 6);
+  line([pose.neck, pose.elbowB, pose.wristB], far, 5);
+  // Body, front leg, head
+  line([pose.hip, pose.neck], near, 8);
+  line([pose.hip, pose.kneeF, pose.ankleF, pose.toeF], near, 7);
+  const [hx, hy] = P(pose.head);
+  ctx.fillStyle = near; ctx.beginPath(); ctx.arc(hx, hy, 0.11 * s, 0, Math.PI * 2); ctx.fill();
+  // Racket: handle + strung head
+  const [rx, ry] = P(pose.wrist), [tx, ty] = P(pose.tip);
+  const ang = Math.atan2(ty - ry, tx - rx), len = Math.hypot(tx - rx, ty - ry);
+  ctx.save(); ctx.translate(rx, ry); ctx.rotate(ang);
+  ctx.strokeStyle = '#facc15'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(len * 0.55, 0); ctx.stroke();
+  ctx.beginPath(); ctx.ellipse(len * 0.78, 0, len * 0.22, len * 0.14, 0, 0, Math.PI * 2); ctx.stroke();
+  ctx.restore();
+  // Racket arm on top
+  line([pose.neck, pose.elbow, pose.wrist], arm, 6);
+  // The ball, around contact
+  if (Math.abs(u - 2) < 0.25) {
+    const r = Math.atan2(pose.tip[1] - pose.wrist[1], pose.tip[0] - pose.wrist[0]);
+    const b = P([pose.wrist[0] + Math.cos(r) * 0.52 + 0.04, pose.wrist[1] + Math.sin(r) * 0.52]);
+    ctx.fillStyle = '#f8fafc'; ctx.beginPath(); ctx.arc(b[0], b[1], 5, 0, Math.PI * 2); ctx.fill();
+  }
+  // Phase label, in-step tag, and a bar showing where in the swing we are
+  const names = ['READY', 'PREPARATION', 'CONTACT', 'FOLLOW-THROUGH', 'READY'];
+  const k = Math.round(u), label = names[k];
+  ctx.font = '700 13px system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(15,23,42,.85)'; ctx.fillRect(8, 8, ctx.measureText(label).width + 14, 22);
+  ctx.fillStyle = k === 2 ? '#facc15' : '#a78bfa'; ctx.fillText(label, 15, 24);
+  ctx.font = '11px system-ui, sans-serif'; ctx.fillStyle = synced ? '#22c55e' : '#94a3b8';
+  const tag = synced ? '● in step with the video' : '○ playing on its own';
+  ctx.fillText(tag, w - ctx.measureText(tag).width - 10, 22);
+  const bx = 10, bw = w - 20, by = 40;
+  ctx.fillStyle = '#1e293b'; ctx.fillRect(bx, by, bw, 3);
+  ctx.fillStyle = '#38bdf8'; ctx.fillRect(bx, by, (bw * u) / 4, 3);
+  for (let j = 1; j <= 3; j++) { ctx.fillStyle = j === 2 ? '#facc15' : '#a78bfa'; ctx.fillRect(bx + (bw * j) / 4 - 1, by - 3, 3, 9); }
+  ctx.restore();
+}

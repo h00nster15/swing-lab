@@ -48,6 +48,22 @@ Owner is a squash business owner (Wellperion), not a developer. Plain language i
 - Saved sessions: `src/sessions.js` (IndexedDB 'swinglab': sessions / data / files, files keyed by
   name|size|lastModified) + pure `src/lib/session.js`. Reopening restores the analysis
   (`restoreAnalysis`) — tracks/feats/movement are recomputed from times + frames.
+- **Choosing the key moments (2026-12-04, owner):** the app still finds prep / contact / follow-through,
+  but each can be set by hand — "Set to this frame" per moment, or keys P / C / F. Pure logic in
+  `src/lib/swing.js` (`setPhase`, `resetPhases`, `addSwing`): order is enforced (prep < contact < follow,
+  and within the neighbouring swings); moving the contact re-finds only the moments the user didn't set.
+  `swing.picked` marks hand-set moments, `swing.auto` keeps the app's version for "Back to automatic".
+  Both are plain fields of the swing, so saved sessions keep them. "＋ New swing here" / "✕ Delete swing"
+  for missed or false swings. Tests: `tests/unit/phases.test.mjs`.
+- **Ideal swing animation (2026-12-04, owner):** `src/lib/ideal.js` = side-on model poses (forehand +
+  backhand drive; ready → prep → contact → follow → ready), built to pass the swing checks (unit-tested).
+  `drawIdeal` in draw.js; `drawIdealPanel` in main.js redraws it every frame from `tick`. Inside the
+  selected swing it follows the video (`syncedU` maps the video's prep/contact/follow to the model's);
+  outside it loops on its own. Forehand/Backhand + ⇄ Flip remembered in localStorage. Model positions
+  are a coaching picture, not measured from a pro.
+- Headless Chromium gotcha: after `detectFps` plays the clip, setting `video.currentTime` from a script
+  lands on the wrong frame (pre-existing, also on main; real browsers fine). For headless UI checks,
+  stub the clip video's `currentTime` getter/setter.
 
 ## Ideas queued
 - Racket prep check measures the wrist, so a high racket head with a low wrist is graded "low"

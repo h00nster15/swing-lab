@@ -55,6 +55,9 @@ Owner is a squash business owner (Wellperion), not a developer. Plain language i
   `swing.picked` marks hand-set moments, `swing.auto` keeps the app's version for "Back to automatic".
   Both are plain fields of the swing, so saved sessions keep them. "＋ New swing here" / "✕ Delete swing"
   for missed or false swings. Tests: `tests/unit/phases.test.mjs`.
+  Same picker for the reference video, under it (`phasePicker(c, sw, { ref: true })` in `renderRefPick`;
+  keys Shift + P / C / F). Buttons carry `data-clip`; messages are per clip (`c.phaseMsg`). The
+  line-up modes (At contact / Whole swing) read the reference's moments, so they follow its picks.
 - **Ideal swing animation (2026-12-04, owner):** `src/lib/ideal.js` = side-on model poses (forehand +
   backhand drive; ready → prep → contact → follow → ready), built to pass the swing checks (unit-tested).
   `drawIdeal` in draw.js; `drawIdealPanel` in main.js redraws it every frame from `tick`. Inside the

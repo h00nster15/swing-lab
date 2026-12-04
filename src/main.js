@@ -39,7 +39,6 @@ const S = {
   loopSwing: false,
   idealShot: localStorage.getItem('swinglab.idealShot') || 'forehand',
   idealFlip: localStorage.getItem('swinglab.idealFlip') === '1',
-  phaseMsg: null, // { text, error } after setting a key moment by hand
   cal: null, // { pts: [] } while the user is clicking calibration points
   courtMode: 'heat',
   heatTrack: 0,
@@ -179,7 +178,7 @@ function resetClip(c) {
   $('.run', c.el).hidden = false; $('.cancel', c.el).hidden = true; $('.progress', c.el).hidden = true;
   $('.run', c.el).textContent = 'Analyse';
   c.racketCache = {}; c.racketEdit = {};
-  for (const k of ['file', 'times', 'frames', 'tracks', 'feats', 'swings', 'sel', 'swingIdx', 'fps', 'videoFps', 'audio', 'hits', 'hitsDb', 'act', 'rallyRes', 'paths', 'mstats', 'players', 'H', 'Hinv']) delete c[k];
+  for (const k of ['file', 'times', 'frames', 'tracks', 'feats', 'swings', 'sel', 'swingIdx', 'fps', 'videoFps', 'audio', 'hits', 'hitsDb', 'act', 'rallyRes', 'paths', 'mstats', 'players', 'H', 'Hinv', 'phaseMsg']) delete c[k];
   if (c.url) URL.revokeObjectURL(c.url);
   c.url = null;
   c.video.removeAttribute('src');
@@ -596,10 +595,11 @@ function drawPanels() {
   const m = S.clips.main;
   const t = m.video.currentTime;
   if (S.tab === 'swing') {
-    const sw0 = m.swings?.[m.swingIdx], rows = $$('table.phases tr');
-    if (sw0 && rows.length && m.times) {
-      const i = nearestIndex(m.times, t);
-      rows.forEach((tr, k) => tr.classList.toggle('here', i === sw0[PHASE_KEYS[k]]));
+    for (const tb of $$('table.phases')) {
+      const c = clipById(tb.dataset.clip), sw0 = c?.swings?.[c.swingIdx];
+      if (!sw0 || !c.times) continue;
+      const i = nearestIndex(c.times, c.video.currentTime);
+      $$('tr', tb).forEach((tr, k) => tr.classList.toggle('here', i === sw0[PHASE_KEYS[k]]));
     }
     const cv = $('#swing-chart');
     if (cv && m.feats) {
@@ -838,29 +838,36 @@ const TIPS = `<h3>Filming tips</h3><ul class="note">
 <li>Phone in landscape, held still or on a tripod. 60 fps or slow-motion if your phone has it.</li>
 <li>Good light; avoid filming into windows.</li></ul>`;
 
-/** The three key moments: where they are, who chose them, and buttons to choose them yourself. */
-function phasePicker(c, sw) {
+/**
+ * The three key moments: where they are, who chose them, and buttons to choose them yourself.
+ * Used for the player's video (in the panel) and for the reference (under its video).
+ */
+function phasePicker(c, sw, { ref = false } = {}) {
   const picked = sw.picked || {};
   const i = c.times?.length ? nearestIndex(c.times, c.video.currentTime) : -1;
+  const d = `data-clip="${c.id}"`;
   const rows = PHASE_KEYS.map((k) => `<tr class="${i === sw[k] ? 'here' : ''}">
-      <td><button class="linkish" data-jump="${k}" title="Show this moment">${PHASE_NAMES[k]}</button></td>
+      <td><button class="linkish" ${d} data-jump="${k}" title="Show this moment">${PHASE_NAMES[k]}</button></td>
       <td class="mono">${fmtT(c.times[sw[k]])}</td>
       <td><span class="who ${picked[k] ? 'you' : 'auto'}">${picked[k] ? 'set by you' : 'auto'}</span></td>
-      <td><button data-set-phase="${k}" title="Make the frame on screen the ${PHASE_NAMES[k].toLowerCase()}">Set to this frame</button></td></tr>`).join('');
+      <td><button ${d} data-set-phase="${k}" title="Make the frame on screen the ${PHASE_NAMES[k].toLowerCase()}">Set to this frame</button></td></tr>`).join('');
   const anyPicked = PHASE_KEYS.some((k) => picked[k]);
-  return `<h3>Preparation · Contact · Follow-through</h3>
-    <p class="note">Found automatically. To choose one yourself, step the video to the frame you want (⏮ ⏭ or ← →), then press <b>Set to this frame</b>. Keys: <b>P</b> preparation · <b>C</b> contact · <b>F</b> follow-through.</p>
-    <table class="phases">${rows}</table>${phaseMsgHtml()}
+  const how = ref
+    ? 'Step the reference to the frame you want with its own ⏮ ⏭ (or Shift + ← →), then press <b>Set to this frame</b>. Keys: <b>Shift + P</b> · <b>Shift + C</b> · <b>Shift + F</b>.'
+    : 'To choose one yourself, step the video to the frame you want (⏮ ⏭ or ← →), then press <b>Set to this frame</b>. Keys: <b>P</b> preparation · <b>C</b> contact · <b>F</b> follow-through.';
+  return `<h3>${ref ? 'Reference: ' : ''}Preparation · Contact · Follow-through</h3>
+    <p class="note">${ref ? '' : 'Found automatically. '}${how}</p>
+    <table class="phases" ${d}>${rows}</table>${phaseMsgHtml(c)}
     <div class="row">
-      <button id="loop" class="${S.loopSwing ? 'active' : ''}">⟲ Loop this swing</button>
-      ${anyPicked && sw.auto ? '<button id="reset-phases" title="Go back to the moments the app found">↺ Back to automatic</button>' : ''}
-      <button id="add-swing" title="For a swing the app missed: move the video to its contact, then press this">＋ New swing here</button>
-      <button id="del-swing" title="Remove this swing (e.g. not a real shot)">✕ Delete swing</button>
+      ${ref ? '' : `<button id="loop" class="${S.loopSwing ? 'active' : ''}">⟲ Loop this swing</button>`}
+      ${anyPicked && sw.auto ? `<button ${d} data-phase-act="reset" title="Go back to the moments the app found">↺ Back to automatic</button>` : ''}
+      <button ${d} data-phase-act="add" title="For a swing the app missed: move the video to its contact, then press this">＋ New swing here</button>
+      <button ${d} data-phase-act="del" title="Remove this swing (e.g. not a real shot)">✕ Delete swing</button>
     </div>`;
 }
 
-function phaseMsgHtml() {
-  const msg = S.phaseMsg;
+function phaseMsgHtml(c) {
+  const msg = c.phaseMsg;
   return msg ? `<p class="phase-msg ${msg.error ? 'err' : ''}">${esc(msg.text)}</p>` : '';
 }
 
@@ -909,7 +916,7 @@ function renderSwing() {
   html += `<h3>Swings found: ${m.swings.length}</h3>`;
   if (!sw) {
     html += '<p class="empty">No clear swing found for this player. The hitting arm must be visible; try Detail 60 and the Accurate model, or pick the other player.</p>';
-    html += `<div class="row"><button id="add-swing" title="Move the video to the moment the racket hits the ball, then press this">＋ Add a swing — contact at this frame</button></div>${phaseMsgHtml()}`;
+    html += `<div class="row"><button data-clip="${m.id}" data-phase-act="add" title="Move the video to the moment the racket hits the ball, then press this">＋ Add a swing — contact at this frame</button></div>${phaseMsgHtml(m)}`;
     html += idealSection(false);
   } else {
     html += swingChips(m);
@@ -1040,7 +1047,9 @@ function renderRefPick(r) {
   if (!r.tracks) { box.innerHTML = ''; return; }
   let html = '';
   if (r.tracks.length > 1) html += personChips(r, r.sel);
-  html += r.swings.length ? `<div style="margin-top:6px">${swingChips(r)}</div>` : '<p class="note">No clear swing found in the reference.</p>';
+  const rsw = r.swings[r.swingIdx];
+  html += rsw ? `<div style="margin-top:6px">${swingChips(r)}</div>${phasePicker(r, rsw, { ref: true })}`
+    : `<p class="note">No clear swing found in the reference.</p><div class="row"><button data-clip="${r.id}" data-phase-act="add" title="Move the reference to the moment the racket hits the ball, then press this">＋ Add a swing — contact at this frame</button></div>${phaseMsgHtml(r)}`;
   html += `<div class="row"><label>Player height <input data-height="${r.id}" type="number" min="90" max="230" value="${r.heightCm}" style="width:70px"/> cm</label></div>`;
   box.innerHTML = html;
 }
@@ -1332,7 +1341,10 @@ function wire() {
     }
     if (e.key === ' ') { e.preventDefault(); $('#play').click(); }
     const ph = { p: 'prep', c: 'contact', f: 'follow' }[e.key.toLowerCase()];
-    if (ph && S.tab === 'swing' && !e.ctrlKey && !e.metaKey && !e.altKey && S.clips.main.swings?.[S.clips.main.swingIdx]) { e.preventDefault(); pickPhase(S.clips.main, ph); }
+    if (ph && S.tab === 'swing' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const c = e.shiftKey ? (P().showRef && r.url ? r : null) : S.clips.main;
+      if (c?.swings?.[c.swingIdx]) { e.preventDefault(); pickPhase(c, ph); }
+    }
     if (e.key === 'ArrowLeft') { e.preventDefault(); $('#back').click(); }
     if (e.key === 'ArrowRight') { e.preventDefault(); $('#fwd').click(); }
   });
@@ -1355,13 +1367,14 @@ function wire() {
     if (t.dataset.swing != null) {
       const k = Number(t.dataset.swing);
       c.swingIdx = k;
-      S.phaseMsg = null;
+      c.phaseMsg = null;
       // Same swing number on the other angles (right for cameras filming the same moment)
       if (c.key === 'main') for (const p of allPairs()) if (p.main !== c && p.main.swings?.length > k) p.main.swingIdx = k;
       jumpToSwing(c); render(); return;
     }
     if (t.dataset.jump) { const sw = c.swings[c.swingIdx]; showAt(c, c.times[sw[t.dataset.jump]]); return; }
     if (t.dataset.setPhase) { pickPhase(c, t.dataset.setPhase); return; }
+    if (t.dataset.phaseAct) { phaseAction(c, t.dataset.phaseAct); return; }
     if (t.dataset.shot) { S.idealShot = t.dataset.shot; localStorage.setItem('swinglab.idealShot', S.idealShot); render(); return; }
     if (t.dataset.align) {
       const p = P();
@@ -1387,25 +1400,6 @@ function wire() {
     if (t.matches('canvas.timeline')) { c.video.currentTime = (e.offsetX / t.clientWidth) * c.video.duration; return; }
     switch (t.id) {
       case 'loop': S.loopSwing = !S.loopSwing; if (S.loopSwing) { jumpToSwing(c); master().video.play(); } render(); break;
-      case 'reset-phases':
-        c.swings[c.swingIdx] = resetPhases(c.swings[c.swingIdx]);
-        S.phaseMsg = { text: 'Back to the moments the app found.' };
-        render(); break;
-      case 'add-swing': {
-        c.video.pause();
-        const res = addSwing(c.times, c.feats, c.swings || [], nearestIndex(c.times, c.video.currentTime));
-        if (res.error) S.phaseMsg = { text: res.error, error: true };
-        else { c.swings = res.swings; c.swingIdx = res.index; S.phaseMsg = { text: `Swing ${res.index + 1} added with its contact here. Set its preparation and follow-through if needed.` }; }
-        render(); break;
-      }
-      case 'del-swing':
-        if (confirm(`Delete swing ${c.swingIdx + 1}?`)) {
-          c.swings.splice(c.swingIdx, 1);
-          c.swingIdx = Math.min(c.swingIdx, c.swings.length - 1);
-          S.phaseMsg = null;
-          render();
-        }
-        break;
       case 'ideal-flip': S.idealFlip = !S.idealFlip; localStorage.setItem('swinglab.idealFlip', S.idealFlip ? '1' : '0'); break;
       case 'add-ref': P().showRef = true; S.tab = 'swing'; render(); break;
       case 'report':
@@ -1455,6 +1449,26 @@ function wire() {
 function pauseAll() { for (const c of allClips()) if (!c.analyzing) c.video.pause(); }
 
 /** Makes the frame on screen this swing's preparation / contact / follow-through. */
+/** Back to automatic / add a swing at this frame / delete the swing, for clip c. */
+function phaseAction(c, act) {
+  if (!c.times) return;
+  if (act === 'reset') {
+    c.swings[c.swingIdx] = resetPhases(c.swings[c.swingIdx]);
+    c.phaseMsg = { text: 'Back to the moments the app found.' };
+  } else if (act === 'add') {
+    c.video.pause();
+    const res = addSwing(c.times, c.feats, c.swings || [], nearestIndex(c.times, c.video.currentTime));
+    if (res.error) c.phaseMsg = { text: res.error, error: true };
+    else { c.swings = res.swings; c.swingIdx = res.index; c.phaseMsg = { text: `Swing ${res.index + 1} added with its contact here. Set its preparation and follow-through if needed.` }; }
+  } else if (act === 'del') {
+    if (!confirm(`Delete swing ${c.swingIdx + 1}${c.key === 'ref' ? ' of the reference' : ''}?`)) return;
+    c.swings.splice(c.swingIdx, 1);
+    c.swingIdx = Math.min(c.swingIdx, c.swings.length - 1);
+    c.phaseMsg = null;
+  }
+  render();
+}
+
 function pickPhase(c, key) {
   const sw = c.swings?.[c.swingIdx];
   if (!sw || !c.times) return;
@@ -1462,10 +1476,10 @@ function pickPhase(c, key) {
   const i = nearestIndex(c.times, c.video.currentTime);
   const prev = c.swings[c.swingIdx - 1], next = c.swings[c.swingIdx + 1];
   const res = setPhase(c.times, c.feats, sw, key, i, { prevContact: prev ? prev.contact : -1, nextContact: next ? next.contact : Infinity });
-  if (res.error) S.phaseMsg = { text: res.error, error: true };
+  if (res.error) c.phaseMsg = { text: res.error, error: true };
   else {
     c.swings[c.swingIdx] = res.swing;
-    S.phaseMsg = { text: `${PHASE_NAMES[key]} set to ${fmtT(c.times[i])}.${key === 'contact' ? ' Moments you didn’t set were found again around it.' : ''}` };
+    c.phaseMsg = { text: `${PHASE_NAMES[key]} set to ${fmtT(c.times[i])}.${key === 'contact' ? ' Moments you didn’t set were found again around it.' : ''}` };
   }
   render();
 }

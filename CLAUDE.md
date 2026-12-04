@@ -35,6 +35,11 @@ Owner is a squash business owner (Wellperion), not a developer. Plain language i
   worker yet, so no offline). Playwright gotcha: `fullPage: true` screenshots drop the phone
   emulation (shows the desktop text) — use viewport screenshots for phone checks.
   Not hosted yet: the app needs an https address (GitHub Pages copy) to open on a phone.
+- Camera angles: `S.pairs[angle] = { main, ref, showRef, sync, align, anchor, link }`, clips are
+  cloned from `#clip-tpl` (ids `clip-<angle>-<main|ref>`). `S.clips.main/ref` are getters for the
+  selected angle, so single-video code still works. `master()` is the video the play bar drives
+  (the base angle in All angles); `steer()` makes the rest follow via anchors. Analyses run one at
+  a time (`analysisQueue`).
 
 ## Ideas queued
 - Racket prep check measures the wrist, so a high racket head with a low wrist is graded "low"

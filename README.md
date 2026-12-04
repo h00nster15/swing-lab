@@ -16,6 +16,11 @@ Squash video analysis in the browser — nothing is uploaded; the video never le
   the tempo), or **by hand** (step the reference with its own ⏮ ⏭ / Shift+← → / slider until both
   show the same moment; this works even when no swing is detected). Unticking "in step" gives the
   reference its own play button.
+- **Camera angles** — load the same player from the **left side**, **right side** and **behind**
+  (buttons above the video); each angle has its own reference from the same angle. **All angles**
+  plays every angle in a grid, in step, with each reference underneath. Angles line up to the first
+  one loaded: at contact (exact for cameras filming the same swing), over the whole swing, or by
+  hand. Videos are analysed one after another.
 - **Movement** — after clicking 4 floor points once per camera position, maps every player onto
   a top-down court: distance, speed, time on the T, front/back and left/right split, heat maps
   and trails.

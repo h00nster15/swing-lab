@@ -47,14 +47,21 @@ select { background: #1b2742; border: 1px solid var(--line); border-radius: 8px;
 .progress div { height: 100%; width: 0; background: var(--accent); transition: width .1s; }
 .status { font-size: 12px; }
 .ref-pick { margin-top: 8px; }
+.angle-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; }
+.angle-bar .sep { flex: 1; }
+.angle-bar .chip small { color: var(--muted); }
+.stages.all .clip.active { border-color: var(--accent); }
+.stages.all .clip-head { cursor: pointer; }
+.stages.all .analyze label { display: none; }
+.stages.all .drop { padding: 18px 8px; }
 
 .transport { display: flex; align-items: center; gap: 8px; margin-top: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; }
 .transport .icon { width: 38px; padding: 6px 0; }
-#scrub, #r-scrub { flex: 1; min-width: 60px; accent-color: var(--accent); }
+#scrub, .ctl-scrub { flex: 1; min-width: 60px; accent-color: var(--accent); }
 .transport.mini { margin-top: 8px; padding: 4px 6px; gap: 4px; background: #0f1830; }
 .transport.mini .icon { width: 32px; padding: 3px 0; }
-#r-scrub { accent-color: #fbbf24; }
-#r-time { font-size: 12px; color: var(--muted); }
+.clip.ref .ctl-scrub { accent-color: #fbbf24; }
+.ctl-time { font-size: 12px; color: var(--muted); }
 
 .panel { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; min-width: 0; }
 .panel h2 { font-size: 15px; margin: 0 0 8px; }
@@ -122,7 +129,8 @@ input[type='range'].slider { width: 140px; accent-color: var(--accent); }
   .navlink { margin-left: auto; font-size: 14px; }
   .settings label { font-size: 14px; }
   .layout, .lab { padding: 10px; gap: 10px; padding-bottom: max(10px, env(safe-area-inset-bottom)); }
-  .stages.two { grid-template-columns: 1fr; }
+  .stages.two, .stages.all { grid-template-columns: 1fr !important; }
+  .stages > .clip { grid-column: auto !important; grid-row: auto !important; }
   .clip { padding: 8px; }
   .drop { padding: 22px 12px; }
   .analyze { gap: 8px; }

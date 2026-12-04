@@ -11,8 +11,8 @@ async function load(page, file) {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto('/');
-  await page.locator('#clip-main .desk input[type=file]').setInputFiles(fx(file));
-  await expect(page.locator('#clip-main .status')).toContainText('tracked', { timeout: 200_000 });
+  await page.locator('#clip-left-main .desk input[type=file]').setInputFiles(fx(file));
+  await expect(page.locator('#clip-left-main .status')).toContainText('tracked', { timeout: 200_000 });
   return errors;
 }
 
@@ -21,7 +21,7 @@ test('swing: finds the player, the swing and the checks; saves a report', async 
   const panel = page.locator('[data-body=swing]');
   await expect(panel).toContainText('Swings found');
   const found = Number((await panel.locator('h3', { hasText: 'Swings found' }).textContent()).match(/\d+/)[0]);
-  console.log('swings found:', found, '|', await page.locator('#clip-main .status').textContent());
+  console.log('swings found:', found, '|', await page.locator('#clip-left-main .status').textContent());
   expect(found).toBeGreaterThan(0);
   await expect(panel.locator('.checks li')).toHaveCount(5);
   await panel.getByRole('button', { name: 'Contact', exact: true }).click();
@@ -40,8 +40,8 @@ test('swing compare: reference plays in step', async ({ page }) => {
   await expect(page.locator('[data-body=swing]').getByRole('button', { name: /Add a reference video/ })).toBeVisible();
   await page.getByRole('button', { name: /Compare with a reference/ }).click();
   await expect(page.getByRole('button', { name: /Compare with a reference/ })).toBeHidden();
-  await page.locator('#clip-ref .desk input[type=file]').setInputFiles(fx('lesson.mp4'));
-  await expect(page.locator('#clip-ref .status')).toContainText('tracked', { timeout: 200_000 });
+  await page.locator('#clip-left-ref .desk input[type=file]').setInputFiles(fx('lesson.mp4'));
+  await expect(page.locator('#clip-left-ref .status')).toContainText('tracked', { timeout: 200_000 });
   await expect(page.locator('[data-body=swing] th', { hasText: 'Ref contact' })).toBeVisible();
   const panel = page.locator('[data-body=swing]');
   const times = () => page.evaluate(() => [window.__swinglab.clips.main.video.currentTime, window.__swinglab.clips.ref.video.currentTime]);
@@ -59,7 +59,7 @@ test('swing compare: reference plays in step', async ({ page }) => {
   expect(Math.abs(t[0] - t[1])).toBeLessThan(0.05);
 
   // Nudging the reference by hand re-links it with that offset, and the offset holds when the main video moves
-  for (let k = 0; k < 5; k++) await page.locator('#r-fwd').click();
+  for (let k = 0; k < 5; k++) await page.locator('#clip-left-ref .ctl-fwd').click();
   await expect(panel.getByRole('button', { name: 'By hand' })).toHaveClass(/active/);
   await page.waitForTimeout(400);
   const t1 = await times();
@@ -73,7 +73,7 @@ test('swing compare: reference plays in step', async ({ page }) => {
 
   // Unlinked: the reference plays on its own
   await panel.locator('#sync').uncheck();
-  await page.locator('#r-play').click();
+  await page.locator('#clip-left-ref .ctl-play').click();
   await page.waitForTimeout(600);
   const t3 = await times();
   expect(t3[1]).toBeGreaterThan(t2[1] + 0.2);
@@ -81,8 +81,60 @@ test('swing compare: reference plays in step', async ({ page }) => {
   await shot(page, 'compare-manual');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(300);
-  await page.locator('#ref-transport').scrollIntoViewIfNeeded();
+  await page.locator('#clip-left-ref .ctl').scrollIntoViewIfNeeded();
   await page.screenshot({ path: join('test-results', 'compare-phone.png') });
+  expect(errors).toEqual([]);
+});
+
+test('camera angles: each angle with its own reference, all angles in step', async ({ page }) => {
+  const errors = await load(page, 'lesson.mp4'); // left side
+  await page.locator('#angle-bar [data-angle=right]').click();
+  await expect(page.locator('#clip-left-main')).toBeHidden();
+  await page.locator('#clip-right-main .desk input[type=file]').setInputFiles(fx('lesson.mp4'));
+  await page.locator('#clip-right-main .add-ref-top').click();
+  await page.locator('#clip-right-ref .desk input[type=file]').setInputFiles(fx('lesson.mp4'));
+  await expect(page.locator('#clip-right-main .status')).toContainText('tracked', { timeout: 200_000 });
+  await expect(page.locator('#clip-right-ref .status')).toContainText('tracked', { timeout: 200_000 });
+
+  await page.locator('#angle-bar [data-view=all]').click();
+  for (const id of ['left-main', 'right-main', 'right-ref', 'behind-main']) await expect(page.locator(`#clip-${id}`)).toBeVisible();
+  await expect(page.locator('#clip-left-ref')).toBeHidden();
+  const panel = page.locator('[data-body=swing]');
+  await expect(panel).toContainText('Line up right side with left side');
+  const times = () => page.evaluate(() => ['left', 'right'].flatMap((a) => [window.__swinglab.pairs[a].main, window.__swinglab.pairs[a].ref]).map((c) => c.video.currentTime));
+
+  // Jumping to contact on the right side moves the play bar's video (left), and right + its reference follow
+  await panel.locator('[data-jump=contact]').click();
+  await page.waitForTimeout(800);
+  let [l, , r, rr] = await times();
+  expect(Math.abs(l - r)).toBeLessThan(0.05);
+  expect(Math.abs(r - rr)).toBeLessThan(0.05);
+
+  // Stepping the right side by hand re-links it with that offset
+  for (let k = 0; k < 3; k++) await page.locator('#clip-right-main .ctl-fwd').click();
+  await expect(panel.locator('[data-link=manual]')).toHaveClass(/active/);
+  await page.waitForTimeout(400);
+  [l, , r] = await times();
+  expect(r - l).toBeCloseTo(3 / 24, 2);
+  await page.locator('#fwd').click(); await page.locator('#fwd').click();
+  await page.waitForTimeout(800);
+  const [l2, , r2, rr2] = await times();
+  expect(l2).toBeGreaterThan(l);
+  expect(r2 - l2).toBeCloseTo(3 / 24, 2);
+  expect(Math.abs(rr2 - r2)).toBeLessThan(0.05); // the right reference still follows the right side
+
+  // Playing moves every angle together
+  await page.locator('#play').click();
+  await page.waitForTimeout(700);
+  await page.locator('#play').click();
+  await page.waitForTimeout(500);
+  const [l3, , r3] = await times();
+  expect(l3).toBeGreaterThan(l2 + 0.2);
+  expect(Math.abs(r3 - l3 - 3 / 24)).toBeLessThan(0.05);
+  await shot(page, 'angles-all');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: join('test-results', 'angles-phone.png') });
   expect(errors).toEqual([]);
 });
 
@@ -90,7 +142,7 @@ test('movement: calibrate and get court stats', async ({ page }) => {
   const errors = await load(page, 'lesson.mp4');
   await page.getByRole('tab', { name: 'Movement' }).click();
   await page.getByRole('button', { name: 'Calibrate court' }).click();
-  const box = await page.locator('#clip-main canvas.overlay').boundingBox();
+  const box = await page.locator('#clip-left-main canvas.overlay').boundingBox();
   // Rough floor points of the lesson court (front corners near the far wall, short line nearer)
   for (const [x, y] of [[0.3, 0.62], [0.95, 0.62], [0.99, 0.95], [0.05, 0.95]]) { await page.mouse.click(box.x + x * box.width, box.y + y * box.height); console.log('cal', await page.evaluate(() => JSON.stringify(window.__swinglab.cal))); }
   await expect(page.locator('[data-body=movement]')).toContainText('Court calibrated');
@@ -138,7 +190,7 @@ test('racket angle at contact + swing path; drag to correct', async ({ page }) =
     return c.racketCache[key];
   });
   expect(rk && !rk.none).toBeTruthy();
-  const box = await page.locator('#clip-main canvas.overlay').boundingBox();
+  const box = await page.locator('#clip-left-main canvas.overlay').boundingBox();
   await page.mouse.move(box.x + rk.head.x * box.width, box.y + rk.head.y * box.height);
   await page.mouse.down();
   await page.mouse.move(box.x + rk.handle.x * box.width, box.y + (rk.handle.y - 0.3) * box.height, { steps: 5 });

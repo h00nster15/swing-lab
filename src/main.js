@@ -21,11 +21,16 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 const S = {
   tab: 'swing',
   hand: localStorage.getItem('swinglab.hand') || 'right',
-  clips: {},
-  showRef: false,
-  sync: true,
-  align: 'contact', // how the reference is lined up: 'contact' | 'tempo' | 'manual'
-  anchor: null, // { m, r }: main and reference times picked by hand ('manual')
+  // One pair (player video + optional reference) per camera angle; the panel shows the selected one.
+  pairs: {},
+  angle: 'left',
+  view: 'one', // 'one' = the selected angle with its reference, 'all' = every angle in step
+  base: null, // the angle the others line up to (the first one loaded)
+  hold: false, // true while the report is being drawn (stops the in-step logic moving videos)
+  clips: {
+    get main() { return S.pairs[S.angle].main; },
+    get ref() { return S.pairs[S.angle].ref; },
+  },
   loopSwing: false,
   cal: null, // { pts: [] } while the user is clicking calibration points
   courtMode: 'heat',
@@ -40,15 +45,53 @@ const invalidate = () => { S.dirty++; };
 /** Phone or tablet: a finger is the main pointer. */
 const TOUCH = matchMedia('(pointer: coarse)').matches;
 
-// ───────────────────────────── clips (main video + optional reference) ─────────────────────────────
+// ───────────────────────────── angles and clips ─────────────────────────────
 
-function setupClip(key) {
-  const el = $(`#clip-${key}`);
-  const c = { key, el, video: $('video', el), canvas: $('canvas', el), drop: $('.drop', el), stage: $('.stage', el), bar: $('.analyze', el) };
+const ANGLES = [
+  { key: 'left', label: 'Left side' },
+  { key: 'right', label: 'Right side' },
+  { key: 'behind', label: 'Behind' },
+];
+const P = () => S.pairs[S.angle];
+const pairOf = (c) => S.pairs[c.angle];
+const allPairs = () => ANGLES.map((a) => S.pairs[a.key]);
+const allClips = () => allPairs().flatMap((p) => [p.main, p.ref]);
+const clipById = (id) => allClips().find((c) => c.id === id);
+const showAll = () => S.view === 'all' && S.tab === 'swing';
+
+function setupPair({ key, label }) {
+  const p = { angle: key, label, showRef: false, sync: true, align: 'contact', anchor: null, link: { align: 'contact', anchor: null } };
+  // align/anchor: how the reference lines up with this angle's video ('contact' | 'tempo' | 'manual', anchor { m, r })
+  // link: how this angle lines up with the base angle (anchor { b, a })
+  S.pairs[key] = p;
+  p.main = setupClip(key, 'main');
+  p.ref = setupClip(key, 'ref');
+}
+
+/** The player video the play bar controls; every other visible video follows it. */
+function master() { return showAll() && S.base && S.pairs[S.base].main.url ? S.pairs[S.base].main : S.clips.main; }
+
+function visibleClips() {
+  if (S.tab !== 'swing') return [S.clips.main];
+  return (showAll() ? allPairs() : [P()]).flatMap((p) => (p.showRef ? [p.main, p.ref] : [p.main]));
+}
+
+function setupClip(angle, key) {
+  const el = $('#clip-tpl').content.firstElementChild.cloneNode(true);
+  el.id = `clip-${angle}-${key}`;
+  if (key === 'ref') el.classList.add('ref');
+  $('#stages').append(el);
+  const label = ANGLES.find((a) => a.key === angle).label.toLowerCase();
+  $('.drop-what', el).textContent = key === 'main' ? `Drop the ${label} video here` : 'Drop a coach / pro video';
+  $('.pick-what', el).textContent = key === 'main' ? 'Choose a video' : 'Choose a coach / pro video';
+  $('.hint', el).innerHTML = key === 'main'
+    ? 'Swing: whole body in frame, 60 fps+ if you can.<br />Movement &amp; rallies: a fixed camera high behind the back wall.'
+    : `Filmed from the same angle (${label}), or an earlier video of the same player. It plays side by side, in step.`;
+  if (key === 'ref') $('.rec', el).remove();
+  const c = { key, angle, id: `${angle}.${key}`, el, video: $('video', el), canvas: $('canvas', el), drop: $('.drop', el), stage: $('.stage', el), bar: $('.analyze', el) };
   c.heightCm = Number(localStorage.getItem(`swinglab.height.${key}`)) || 170;
   c.racketCache = {};
   c.racketEdit = {};
-  S.clips[key] = c;
   for (const input of $$('input[type=file]', el)) {
     input.onchange = () => { if (input.files[0]) loadFile(c, input.files[0]); input.value = ''; };
   }
@@ -86,16 +129,47 @@ function setupClip(key) {
   c.canvas.addEventListener('pointerup', endDrag);
   c.canvas.addEventListener('pointercancel', endDrag);
   c.video.addEventListener('seeked', invalidate);
-  const playBtn = c.key === 'main' ? '#play' : '#r-play';
-  c.video.addEventListener('play', () => { $(playBtn).textContent = '⏸'; });
-  c.video.addEventListener('pause', () => { $(playBtn).textContent = '▶'; });
+  const playIcon = (icon) => () => { $('.ctl-play', el).textContent = icon; if (c === master()) $('#play').textContent = icon; };
+  c.video.addEventListener('play', playIcon('⏸'));
+  c.video.addEventListener('pause', playIcon('▶'));
+  // Its own controls: shown when it follows another video (stepping it re-lines it up there) or plays on its own
+  const step = () => 1 / (c.videoFps || c.fps || 30);
+  $('.ctl-play', el).onclick = () => {
+    const v = following(c) ? master().video : c.video;
+    if (v.paused) v.play(); else v.pause();
+  };
+  $('.ctl-back', el).onclick = () => { nudge(c, c.video.currentTime - step()); render(); };
+  $('.ctl-fwd', el).onclick = () => { nudge(c, c.video.currentTime + step()); render(); };
+  $('.ctl-scrub', el).oninput = (e) => nudge(c, Number(e.target.value));
+  $('.ctl-scrub', el).onchange = () => render();
+  $('.clip-head', el).addEventListener('click', (e) => {
+    if (e.target.closest('button') || !showAll() || S.angle === angle) return;
+    S.angle = angle; render(); // in All angles, clicking a video's title shows its analysis in the panel
+  });
+  $('.add-ref-top', el).onclick = () => { pairOf(c).showRef = true; S.tab = 'swing'; if (!showAll()) S.angle = angle; render(); };
+  $('.close-clip', el).onclick = () => removeClip(c);
   return c;
+}
+
+function removeClip(c) {
+  const p = pairOf(c);
+  c.video.pause();
+  resetClip(c);
+  if (c.key === 'ref') p.showRef = false;
+  else if (S.base === c.angle) {
+    S.base = allPairs().find((q) => q.main.url)?.angle ?? null;
+    for (const q of allPairs()) q.link = { align: 'contact', anchor: null }; // they lined up to the old base
+  }
+  render();
 }
 
 function status(c, text) { $('.status', c.el).textContent = text; }
 
 function resetClip(c) {
   c.abort?.abort();
+  c.busy = false; c.analyzing = false;
+  $('.run', c.el).hidden = false; $('.cancel', c.el).hidden = true; $('.progress', c.el).hidden = true;
+  $('.run', c.el).textContent = 'Analyse';
   c.racketCache = {}; c.racketEdit = {};
   for (const k of ['file', 'times', 'frames', 'tracks', 'feats', 'swings', 'sel', 'swingIdx', 'fps', 'videoFps', 'audio', 'hits', 'hitsDb', 'act', 'rallyRes', 'paths', 'mstats', 'players', 'H', 'Hinv']) delete c[k];
   if (c.url) URL.revokeObjectURL(c.url);
@@ -105,7 +179,9 @@ function resetClip(c) {
   c.drop.hidden = false; c.stage.hidden = true; c.bar.hidden = true;
   $('.clip-name', c.el).textContent = '';
   status(c, '');
-  if (c.key === 'ref') { $('#ref-transport').hidden = true; S.anchor = null; if (S.align === 'manual') S.align = 'contact'; }
+  const p = pairOf(c);
+  if (c.key === 'ref') { p.anchor = null; if (p.align === 'manual') p.align = 'contact'; }
+  else p.link = { align: p.link.align === 'manual' ? 'contact' : p.link.align, anchor: null };
 }
 
 async function loadFile(c, file) {
@@ -134,25 +210,39 @@ async function loadFile(c, file) {
   c.videoFps = await detectFps(c.video);
   if (c.file !== file) return;
   await seek(c.video, 0);
+  $('.ctl-scrub', c.el).max = String(c.video.duration);
   if (c.key === 'main') {
-    $('#transport').hidden = false;
-    $('#scrub').max = String(c.video.duration);
+    if (!S.base || !S.pairs[S.base].main.url) S.base = c.angle;
     restoreCalibration(c);
     c.audioP = decodeAudio(file).then((a) => { if (c.file === file) { c.audio = a; computeRallies(c); render(); } });
-  } else {
-    $('#ref-transport').hidden = false;
-    $('#r-scrub').max = String(c.video.duration);
   }
   render();
   runAnalysis(c);
 }
 
-async function runAnalysis(c) {
+// One analysis at a time: several pose models at once would be slow and can run a phone out of memory.
+let analysisQueue = Promise.resolve();
+
+function runAnalysis(c) {
   if (c.busy || !c.file) return;
+  const ac = new AbortController();
   c.busy = true;
-  c.abort = new AbortController();
+  c.abort = ac;
+  $('.run', c.el).hidden = true; $('.cancel', c.el).hidden = false;
+  status(c, 'Waiting for the other videos to finish…');
+  analysisQueue = analysisQueue.then(() => analyse(c, ac));
+}
+
+async function analyse(c, ac) {
+  if (c.abort !== ac) return; // replaced by another file meanwhile
+  if (ac.signal.aborted) {
+    c.busy = false;
+    $('.run', c.el).hidden = false; $('.cancel', c.el).hidden = true;
+    status(c, 'Cancelled.');
+    return;
+  }
   const run = $('.run', c.el), cancel = $('.cancel', c.el), prog = $('.progress', c.el);
-  run.hidden = true; cancel.hidden = false; prog.hidden = false;
+  prog.hidden = false;
   const sel = $('.fps', c.el).value;
   const fps = sel === 'auto' ? autoFps(c.video.duration) : Number(sel);
   const model = $('.model', c.el).value;
@@ -163,7 +253,7 @@ async function runAnalysis(c) {
   const start = performance.now();
   try {
     const { times, frames } = await analyzeVideo(c.video, {
-      fps, model, numPoses: 2, signal: c.abort.signal,
+      fps, model, numPoses: 2, signal: ac.signal,
       onFrame: (p, _times, fr) => {
         prog.firstElementChild.style.width = pct(p);
         const el = (performance.now() - start) / 1000, left = p > 0.02 ? el / p - el : NaN;
@@ -182,14 +272,14 @@ async function runAnalysis(c) {
     const sw = c.swings?.[c.swingIdx];
     await seek(c.video, sw ? times[sw.prep] : 0);
   } catch (e) {
-    status(c, e.name === 'AbortError' ? 'Cancelled.' : `Analysis failed: ${e.message}`);
+    if (c.abort === ac) status(c, e.name === 'AbortError' ? 'Cancelled.' : `Analysis failed: ${e.message}`);
     if (e.name !== 'AbortError') console.error(e);
-  } finally {
-    c.busy = false; c.analyzing = false;
-    run.hidden = false; cancel.hidden = true; prog.hidden = true;
-    run.textContent = 'Analyse again';
-    render();
   }
+  if (c.abort !== ac) return; // a new file replaced this one; it owns the controls now
+  c.busy = false; c.analyzing = false;
+  run.hidden = false; cancel.hidden = true; prog.hidden = true;
+  run.textContent = 'Analyse again';
+  render();
 }
 
 /** The person to analyse first: the one seen most and largest in frame (usually the player nearest the camera). */
@@ -498,27 +588,28 @@ function drawPanels() {
 }
 
 function drawAll() {
-  const m = S.clips.main;
-  drawOverlay(m);
-  if (S.showRef) drawOverlay(S.clips.ref);
+  const m = master();
+  const vis = visibleClips();
+  for (const c of vis) drawOverlay(c);
   if (m.url) {
     const scrub = $('#scrub');
+    scrub.max = String(m.video.duration || 1);
     if (document.activeElement !== scrub) scrub.value = String(m.video.currentTime);
     $('#time').textContent = `${fmtT(m.video.currentTime)} / ${fmtT(m.video.duration || 0)}`;
   }
-  const r = S.clips.ref;
-  if (S.showRef && r.url) {
-    const rs = $('#r-scrub');
-    if (document.activeElement !== rs) rs.value = String(r.video.currentTime);
-    $('#r-time').textContent = fmtT(r.video.currentTime);
+  for (const c of vis) {
+    if (!c.url || c === m) continue;
+    const s = $('.ctl-scrub', c.el);
+    if (document.activeElement !== s) s.value = String(c.video.currentTime);
+    $('.ctl-time', c.el).textContent = fmtT(c.video.currentTime);
   }
   drawPanels();
 }
 
-/** Looping a swing, skipping breaks between rallies, and keeping the reference in step. */
+/** Looping a swing, skipping breaks between rallies, and keeping the other videos in step. */
 function steer() {
-  const m = S.clips.main, v = m.video;
-  if (!m.url || m.analyzing) return;
+  const m = master(), v = m.video;
+  if (!m.url || m.analyzing || S.hold) return;
   if (!v.paused) {
     const sw = m.swings?.[m.swingIdx];
     if (S.tab === 'swing' && S.loopSwing && sw) {
@@ -533,79 +624,161 @@ function steer() {
       }
     }
   }
-  const r = S.clips.ref;
-  if (!refLinked() || r.analyzing) return;
-  const map = mapTime(refAnchors(), v.currentTime);
-  if (!map) return;
-  const dur = r.video.duration;
+  if (S.tab !== 'swing') return;
+  for (const p of showAll() ? allPairs() : [P()]) {
+    if (!p.main.url) continue;
+    // Where this angle's video should be: the master itself, mapped from it, or (not linked) wherever it is
+    let at = p.main === m ? { t: v.currentTime, rate: 1 } : angleLinked(p) ? mapTime(angleAnchors(p), v.currentTime) : null;
+    let leader = v;
+    if (at && p.main !== m) follow(p.main, at, v);
+    if (!at) { at = { t: p.main.video.currentTime, rate: 1 }; leader = p.main.video; }
+    if (!refLinked(p)) continue;
+    const r = mapTime(refAnchors(p), at.t);
+    if (r) follow(p.ref, { t: r.t, rate: r.rate * at.rate }, leader);
+  }
+}
+
+/** Keeps clip c at map.t (playing at map.rate × the leader's speed while the leader plays). */
+function follow(c, map, leader) {
+  if (!c.url || c.analyzing) return;
+  const vid = c.video, dur = vid.duration;
   const target = Math.max(0, Math.min(dur, map.t));
-  const outside = map.t < 0 || map.t > dur - 0.05; // reference hasn't started yet / has finished: hold its frame
-  if (v.paused || outside) {
-    if (!r.video.paused) r.video.pause();
-    if (Math.abs(r.video.currentTime - target) > 0.002 && !r.video.seeking) r.video.currentTime = target;
+  const outside = map.t < 0 || map.t > dur - 0.05; // not started yet / already finished: hold its frame
+  if (leader.paused || outside) {
+    if (!vid.paused) vid.pause();
+    if (Math.abs(vid.currentTime - target) > 0.002 && !vid.seeking) vid.currentTime = target;
   } else {
-    r.video.playbackRate = Math.max(0.0625, Math.min(16, v.playbackRate * map.rate));
-    if (r.video.paused) r.video.play().catch(() => {});
-    if (Math.abs(r.video.currentTime - target) > 0.08 && !r.video.seeking) r.video.currentTime = target;
+    vid.playbackRate = Math.max(0.0625, Math.min(16, leader.playbackRate * map.rate));
+    if (vid.paused) vid.play().catch(() => {});
+    if (Math.abs(vid.currentTime - target) > 0.08 && !vid.seeking) vid.currentTime = target;
   }
 }
 
-const refLinked = () => S.showRef && S.sync && S.tab === 'swing' && !!S.clips.ref.url;
-
-/** Pairs of [main time, reference time] that should be on screen together. */
-function refAnchors() {
-  const m = S.clips.main, r = S.clips.ref;
-  if (S.align === 'manual') return S.anchor ? [[S.anchor.m, S.anchor.r]] : [];
-  const ms = m.swings?.[m.swingIdx], rs = r.swings?.[r.swingIdx];
-  if (!ms || !rs) return [];
-  if (S.align === 'tempo') return phaseAnchors(m.times, ms, r.times, rs);
-  return [[m.times[ms.contact], r.times[rs.contact]]];
+const refLinked = (p = P()) => p.showRef && p.sync && S.tab === 'swing' && !!p.ref.url && !!p.main.url;
+/** This angle follows the base angle (only in All angles, where several are on screen). */
+const angleLinked = (p) => showAll() && !!S.base && p.angle !== S.base && !!p.main.url && !!S.pairs[S.base].main.url;
+/** True when clip c is being moved by another video right now. */
+function following(c) {
+  const p = pairOf(c);
+  if (c === master()) return false;
+  return c.key === 'ref' ? refLinked(p) : angleLinked(p) && angleAnchors(p).length > 0;
 }
 
-/** Moves the reference by hand. While linked this re-links it at the frames now on screen. */
-function moveRef(t) {
-  const m = S.clips.main, r = S.clips.ref;
-  t = Math.max(0, Math.min(r.video.duration, t));
-  if (refLinked()) {
+/** [time in x, time in y] pairs of the same moment, from the selected swing of each. */
+function swingAnchors(x, y, mode) {
+  const xs = x.swings?.[x.swingIdx], ys = y.swings?.[y.swingIdx];
+  if (!xs || !ys) return [];
+  if (mode === 'tempo') return phaseAnchors(x.times, xs, y.times, ys);
+  return [[x.times[xs.contact], y.times[ys.contact]]];
+}
+
+/** Pairs of [player time, reference time] that should be on screen together. */
+function refAnchors(p = P()) {
+  if (p.align === 'manual') return p.anchor ? [[p.anchor.m, p.anchor.r]] : [];
+  return swingAnchors(p.main, p.ref, p.align);
+}
+
+/** Pairs of [base angle time, this angle's time] of the same moment. */
+function angleAnchors(p) {
+  if (p.link.align === 'manual') return p.link.anchor ? [[p.link.anchor.b, p.link.anchor.a]] : [];
+  return swingAnchors(S.pairs[S.base].main, p.main, p.link.align);
+}
+
+/**
+ * Moves a clip by hand. If it was following another video, it is re-linked so that the frames now
+ * on screen stay together from here on.
+ */
+function nudge(c, t) {
+  const p = pairOf(c), m = master();
+  t = Math.max(0, Math.min(c.video.duration, t));
+  if (c.key === 'ref' && refLinked(p)) {
     m.video.pause();
-    S.align = 'manual';
-    S.anchor = { m: m.video.currentTime, r: t };
+    p.align = 'manual';
+    p.anchor = { m: p.main.video.currentTime, r: t };
+  } else if (c.key === 'main' && c !== m && angleLinked(p)) {
+    m.video.pause();
+    p.link = { align: 'manual', anchor: { b: m.video.currentTime, a: t } };
   }
-  r.video.pause();
-  r.video.currentTime = t;
+  c.video.pause();
+  c.video.currentTime = t;
+}
+
+/** Shows time t of clip c, moving the master instead when c follows it. */
+function showAt(c, t) {
+  const m = master();
+  m.video.pause();
+  if (c.key === 'main' && c !== m && angleLinked(pairOf(c))) {
+    const back = mapTime(angleAnchors(pairOf(c)).map(([b, a]) => [a, b]), t);
+    if (back) { m.video.currentTime = Math.max(0, back.t); return; }
+  }
+  c.video.pause();
+  c.video.currentTime = t;
 }
 
 let lastKey = '';
 function tick() {
   steer();
-  const m = S.clips.main, r = S.clips.ref;
-  const key = `${S.tab}|${m.video.currentTime}|${r.video.currentTime}|${S.dirty}|${innerWidth}`;
+  const key = `${S.tab}|${visibleClips().map((c) => c.video.currentTime).join(',')}|${S.dirty}|${innerWidth}`;
   if (key !== lastKey) { lastKey = key; drawAll(); }
   requestAnimationFrame(tick);
 }
 
 // ───────────────────────────── panels ─────────────────────────────
 
+function layoutStages() {
+  const vis = new Set(visibleClips()), all = showAll(), m = master();
+  allPairs().forEach((p, k) => {
+    for (const c of [p.main, p.ref]) {
+      const ref = c.key === 'ref';
+      c.el.hidden = !vis.has(c);
+      c.el.style.gridColumn = all ? String(k + 1) : ref ? '2' : '1';
+      c.el.style.gridRow = all && ref ? '2' : '1';
+      c.el.classList.toggle('active', all && p === P());
+      $('.clip-title', c.el).textContent = ref ? `Reference · ${p.label}` : p.label;
+      $('.add-ref-top', c.el).hidden = ref || !c.url || p.showRef || S.tab !== 'swing';
+      $('.add-ref-top', c.el).textContent = all ? '＋ Reference' : '＋ Compare with a reference';
+      $('.close-clip', c.el).hidden = !ref && !c.url;
+      $('.ctl', c.el).hidden = !c.url || c === m || !vis.has(c);
+    }
+  });
+  const st = $('#stages');
+  st.classList.toggle('two', !all && S.tab === 'swing' && P().showRef);
+  st.classList.toggle('all', all);
+  st.style.gridTemplateColumns = all ? `repeat(${ANGLES.length}, minmax(0, 1fr))` : '';
+  $('#transport').hidden = !m.url;
+}
+
+function renderAngleBar() {
+  const all = showAll();
+  let html = ANGLES.map(({ key, label }) => {
+    const p = S.pairs[key];
+    const extra = p.main.url ? (p.showRef && p.ref.url ? ' <small>+ reference</small>' : '') : ' <small>empty</small>';
+    return `<button class="chip ${S.angle === key ? 'active' : ''}" data-angle="${key}">${p.main.url ? '● ' : ''}${label}${extra}</button>`;
+  }).join('');
+  if (S.tab === 'swing') {
+    html += `<span class="sep"></span><button class="chip ${all ? '' : 'active'}" data-view="one">One angle</button><button class="chip ${all ? 'active' : ''}" data-view="all" title="Every angle in step, each with its reference underneath">All angles</button>`;
+  }
+  $('#angle-bar').innerHTML = html;
+}
+
 function render() {
   $$('.tabs button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === S.tab)));
   $$('.tab-body').forEach((b) => { b.hidden = b.dataset.body !== S.tab; });
-  const refOn = S.showRef && S.tab === 'swing';
-  $('#clip-ref').hidden = !refOn;
-  $('#stages').classList.toggle('two', refOn);
-  $('#add-ref-top').hidden = !S.clips.main.url || S.showRef;
-  if (S.tab === 'swing') { for (const c of [S.clips.main, S.showRef && S.clips.ref]) if (c?.swings?.length && !c.busy) ensureRacket(c); renderSwing(); }
+  layoutStages();
+  renderAngleBar();
+  if (S.tab === 'swing') { for (const c of visibleClips()) if (c.swings?.length && !c.busy) ensureRacket(c); renderSwing(); }
   if (S.tab === 'movement') renderMovement();
   if (S.tab === 'rallies') renderRallies();
-  renderRefPick();
+  for (const p of allPairs()) renderRefPick(p.ref);
   invalidate();
 }
 
 function personChips(c, selected) {
-  return `<div class="chips">${c.tracks.map((tr) => `<button class="chip ${tr.id === selected ? 'active' : ''}" data-track="${tr.id}" data-clip="${c.key}"><span class="dot" style="background:${color(tr.id)}"></span>${name(tr.id)} <small>· in ${pct(tr.coverage)} of frames</small></button>`).join('')}</div>`;
+  return `<div class="chips">${c.tracks.map((tr) => `<button class="chip ${tr.id === selected ? 'active' : ''}" data-track="${tr.id}" data-clip="${c.id}"><span class="dot" style="background:${color(tr.id)}"></span>${name(tr.id)} <small>· in ${pct(tr.coverage)} of frames</small></button>`).join('')}</div>`;
 }
 
 function swingChips(c) {
-  return `<div class="chips">${c.swings.map((s, k) => `<button class="chip ${k === c.swingIdx ? 'active' : ''}" data-swing="${k}" data-clip="${c.key}">Swing ${k + 1} · ${fmtT(c.times[s.contact])}</button>`).join('')}</div>`;
+  return `<div class="chips">${c.swings.map((s, k) => `<button class="chip ${k === c.swingIdx ? 'active' : ''}" data-swing="${k}" data-clip="${c.id}">Swing ${k + 1} · ${fmtT(c.times[s.contact])}</button>`).join('')}</div>`;
 }
 
 const TIPS = `<h3>Filming tips</h3><ul class="note">
@@ -615,7 +788,7 @@ const TIPS = `<h3>Filming tips</h3><ul class="note">
 
 function renderSwing() {
   const m = S.clips.main, body = $('[data-body=swing]');
-  const cmp = m.file ? compareSection() : '';
+  const cmp = (m.file ? compareSection() : '') + angleSection();
   if (!m.tracks) {
     body.innerHTML = `<h2>Swing analysis</h2><p class="empty">${m.file ? (m.busy ? 'Tracking the body in every frame…' : 'Press Analyse.') : 'Load a video of a player hitting — a lesson, a feed or a solo drill. Swing Lab finds each swing, its key moments, and checks the basics.'}</p>${cmp}${TIPS}`;
     return;
@@ -625,7 +798,7 @@ function renderSwing() {
     return;
   }
   const sw = m.swings[m.swingIdx];
-  const r = S.clips.ref, rsw = S.showRef && r.swings?.[r.swingIdx];
+  const r = S.clips.ref, rsw = P().showRef && r.swings?.[r.swingIdx];
   let html = '<h2>Swing analysis</h2>';
   if (m.tracks.length > 1) html += `<h3>Player</h3>${personChips(m, m.sel)}<p class="note">Or click a person on the video.</p>`;
   html += `<h3>Swings found: ${m.swings.length}</h3>`;
@@ -654,7 +827,7 @@ function renderSwing() {
     html += `<h3>Through the swing</h3><canvas id="swing-chart" class="chart"></canvas>
       <div class="legend"><span><i style="background:#38bdf8"></i>Wrist speed (left axis)</span><span><i style="background:#a3e635"></i>Front knee °</span><span><i style="background:#f472b6"></i>Elbow °</span></div>`;
   }
-  html += compareSection();
+  html += compareSection() + angleSection();
   if (sw) html += `<div class="row"><button id="report" class="primary">Save report image</button></div><p class="note">A PNG of the three key moments, checks and numbers — easy to send to a student or parent.</p>`;
   body.innerHTML = html;
 }
@@ -666,35 +839,66 @@ const ALIGN = [
 ];
 
 function compareSection() {
-  let html = '<h3>Compare side by side</h3>';
-  if (!S.showRef) {
+  const p = P();
+  let html = `<h3>Compare with a reference · ${p.label.toLowerCase()}</h3>`;
+  if (!p.showRef) {
     return html + `<button id="add-ref">＋ Add a reference video</button>
-      <p class="note">A coach or pro hitting the same shot, or an earlier video of this player. It plays next to this one, in step.</p>`;
+      <p class="note">A coach or pro hitting the same shot from the same angle, or an earlier video of this player. It plays next to this one, in step.</p>`;
   }
   const r = S.clips.ref;
   if (!r.url) return html + '<p class="note">Load the reference video next to the main one.</p>';
-  html += `<label class="row"><input type="checkbox" id="sync" ${S.sync ? 'checked' : ''}/> Play the reference in step with this video</label>`;
-  if (!S.sync) return html + '<p class="note">Not linked: the reference has its own play button and slider.</p>';
-  html += `<p class="note">Line them up at:</p><div class="chips" style="margin-top:4px">${ALIGN.map(([k, l]) => `<button class="chip ${S.align === k ? 'active' : ''}" data-align="${k}">${l}</button>`).join('')}</div>`;
+  html += `<label class="row"><input type="checkbox" id="sync" ${p.sync ? 'checked' : ''}/> Play the reference in step with this video</label>`;
+  if (!p.sync) return html + '<p class="note">Not linked: the reference has its own play button and slider.</p>';
+  html += `<p class="note">Line them up at:</p><div class="chips" style="margin-top:4px">${ALIGN.map(([k, l]) => `<button class="chip ${p.align === k ? 'active' : ''}" data-align="${k}">${l}</button>`).join('')}</div>`;
   return html + `<p class="note">${alignNote()}</p>`;
 }
 
 function alignNote() {
-  const m = S.clips.main, r = S.clips.ref;
-  if (S.align === 'manual') {
-    return S.anchor
-      ? `Linked by hand: ${fmtT(S.anchor.m)} here = ${fmtT(S.anchor.r)} in the reference. To change it, pause, step the reference with its own ⏮ ⏭ (or Shift+← →) or slider until both show the same moment.`
+  const p = P(), m = p.main, r = p.ref;
+  if (p.align === 'manual') {
+    return p.anchor
+      ? `Linked by hand: ${fmtT(p.anchor.m)} here = ${fmtT(p.anchor.r)} in the reference. To change it, pause, step the reference with its own ⏮ ⏭ (or Shift+← →) or slider until both show the same moment.`
       : 'Pause both on the same moment (e.g. racket fully back), then click By hand.';
   }
   if (!refAnchors().length) {
     if (m.busy || r.busy) return 'Waiting for both videos to be analysed…';
     return 'Needs a swing found in both videos. Otherwise: step the reference with its own ⏮ ⏭ or slider until both show the same moment — that links them there.';
   }
-  if (S.align === 'contact') return 'Both reach contact at the same moment. Step the reference with its own ⏮ ⏭ to fine-tune.';
+  if (p.align === 'contact') return 'Both reach contact at the same moment. Step the reference with its own ⏮ ⏭ to fine-tune.';
   const ms = m.swings[m.swingIdx], rs = r.swings[r.swingIdx];
   const md = m.times[ms.follow] - m.times[ms.prep], rd = r.times[rs.follow] - r.times[rs.prep];
   const how = rd < md * 0.95 ? 'slowed down to match' : rd > md * 1.05 ? 'sped up to match' : 'about the same speed';
   return `Preparation, contact and follow-through all happen together. Swing time: this one ${md.toFixed(2)} s, reference ${rd.toFixed(2)} s — the reference is ${how}.`;
+}
+
+function angleSection() {
+  const p = P(), loaded = allPairs().filter((q) => q.main.url);
+  let html = '<h3>Camera angles</h3>';
+  if (loaded.length < 2) {
+    return html + `<p class="note">Filmed the player from other sides too? Pick <b>Left side</b>, <b>Right side</b> or <b>Behind</b> above the video and load each one — each can have its own reference from the same angle. Then <b>All angles</b> plays them all together, in step.</p>`;
+  }
+  const base = S.pairs[S.base];
+  if (!p.main.url) return html + `<p class="note">Load the ${p.label.toLowerCase()} video above.</p>`;
+  if (p === base) {
+    return html + `<p class="note">${p.label} is the main angle: the other angles line up to it.${showAll() ? ' The play bar controls it; the others follow.' : ' Press <b>All angles</b> above the video to watch every angle in step.'}</p>`;
+  }
+  html += `<p class="note">Line up ${p.label.toLowerCase()} with ${base.label.toLowerCase()}:</p><div class="chips" style="margin-top:4px">${ALIGN.map(([k, l]) => `<button class="chip ${p.link.align === k ? 'active' : ''}" data-link="${k}">${l}</button>`).join('')}</div>`;
+  return html + `<p class="note">${linkNote(p, base)}</p>`;
+}
+
+function linkNote(p, base) {
+  const tip = showAll() ? 'use this angle’s own ⏮ ⏭ or slider under its video' : 'open <b>All angles</b> and use this angle’s own ⏮ ⏭ or slider';
+  if (p.link.align === 'manual') {
+    return p.link.anchor
+      ? `Linked by hand: ${fmtT(p.link.anchor.b)} in ${base.label.toLowerCase()} = ${fmtT(p.link.anchor.a)} here. To change it, ${tip} until both show the same moment.`
+      : `To line up by hand, ${tip} until both show the same moment.`;
+  }
+  if (!angleAnchors(p).length) {
+    if (p.main.busy || base.main.busy) return 'Waiting for both videos to be analysed…';
+    return `Needs a swing found in both videos. Otherwise ${tip} until both show the same moment — that links them there.`;
+  }
+  if (p.link.align === 'contact') return `Both reach contact at the same moment — exact when the cameras filmed the same swing. To fine-tune, ${tip}.`;
+  return 'Preparation, contact and follow-through all happen together — for angles filmed at different times, with a slightly different swing speed.';
 }
 
 function swingNumbers(c, sw) {
@@ -728,13 +932,13 @@ function racketSection(m, sw, r, rsw) {
     <div class="row"><label>Player height <input id="height" type="number" min="90" max="230" step="1" value="${m.heightCm}" style="width:70px"/> cm</label><span class="note" style="margin:0">sets the cm scale</span></div>`;
 }
 
-function renderRefPick() {
-  const r = S.clips.ref, box = $('.ref-pick', r.el);
+function renderRefPick(r) {
+  const box = $('.ref-pick', r.el);
   if (!r.tracks) { box.innerHTML = ''; return; }
   let html = '';
   if (r.tracks.length > 1) html += personChips(r, r.sel);
   html += r.swings.length ? `<div style="margin-top:6px">${swingChips(r)}</div>` : '<p class="note">No clear swing found in the reference.</p>';
-  html += `<div class="row"><label>Player height <input data-height="ref" type="number" min="90" max="230" value="${r.heightCm}" style="width:70px"/> cm</label></div>`;
+  html += `<div class="row"><label>Player height <input data-height="${r.id}" type="number" min="90" max="230" value="${r.heightCm}" style="width:70px"/> cm</label></div>`;
   box.innerHTML = html;
 }
 
@@ -915,40 +1119,29 @@ function exportCsv() {
 // ───────────────────────────── events ─────────────────────────────
 
 function wire() {
-  setupClip('main');
-  setupClip('ref');
+  for (const a of ANGLES) setupPair(a);
   $('#hand').value = S.hand;
   $('#hand').onchange = (e) => {
     S.hand = e.target.value;
     localStorage.setItem('swinglab.hand', S.hand);
-    for (const c of Object.values(S.clips)) { c.racketCache = {}; c.racketEdit = {}; if (c.tracks) computeSwing(c); }
+    for (const c of allClips()) { c.racketCache = {}; c.racketEdit = {}; if (c.tracks) computeSwing(c); }
     render();
   };
-  $$('.tabs button').forEach((b) => { b.onclick = () => { S.tab = b.dataset.tab; S.cal = null; render(); }; });
-  $('.close-ref').onclick = () => { resetClip(S.clips.ref); S.showRef = false; render(); };
+  $$('.tabs button').forEach((b) => { b.onclick = () => { S.tab = b.dataset.tab; S.cal = null; pauseAll(); render(); }; });
 
-  const m = () => S.clips.main;
+  // The play bar drives the master video; the others follow it
+  const m = () => master();
   const step = () => 1 / (m().videoFps || m().fps || 30);
   $('#play').onclick = () => { const v = m().video; if (v.paused) v.play(); else v.pause(); };
   $('#back').onclick = () => { const v = m().video; v.pause(); v.currentTime = Math.max(0, v.currentTime - step()); };
   $('#fwd').onclick = () => { const v = m().video; v.pause(); v.currentTime = Math.min(v.duration, v.currentTime + step()); };
-  $('#speed').onchange = (e) => { m().video.playbackRate = Number(e.target.value); };
+  $('#speed').onchange = (e) => { for (const c of allClips()) c.video.playbackRate = Number(e.target.value); };
   $('#scrub').oninput = (e) => { m().video.currentTime = Number(e.target.value); };
-  const ref = () => S.clips.ref;
-  const rstep = () => 1 / (ref().videoFps || ref().fps || 30);
-  $('#r-play').onclick = () => {
-    if (refLinked()) { $('#play').click(); return; }
-    const v = ref().video; if (v.paused) v.play(); else v.pause();
-  };
-  $('#r-back').onclick = () => moveRef(ref().video.currentTime - rstep());
-  $('#r-fwd').onclick = () => moveRef(ref().video.currentTime + rstep());
-  $('#r-scrub').oninput = (e) => moveRef(Number(e.target.value));
-  $('#r-scrub').onchange = () => render();
-  for (const id of ['#r-back', '#r-fwd']) $(id).addEventListener('click', () => render());
   document.addEventListener('keydown', (e) => {
     if (!m().url || ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName) && e.target.type !== 'range') return;
-    if (e.shiftKey && S.showRef && ref().url && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
-      e.preventDefault(); $(e.key === 'ArrowLeft' ? '#r-back' : '#r-fwd').click(); return;
+    const r = S.clips.ref;
+    if (e.shiftKey && P().showRef && r.url && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      e.preventDefault(); $(e.key === 'ArrowLeft' ? '.ctl-back' : '.ctl-fwd', r.el).click(); return;
     }
     if (e.key === ' ') { e.preventDefault(); $('#play').click(); }
     if (e.key === 'ArrowLeft') { e.preventDefault(); $('#back').click(); }
@@ -958,13 +1151,28 @@ function wire() {
   document.addEventListener('click', (e) => {
     const t = e.target.closest('button, tr[data-rally], canvas.chart, canvas.timeline');
     if (!t) return;
-    const c = S.clips[t.dataset.clip || 'main'];
+    const c = clipById(t.dataset.clip) || S.clips.main;
+    if (t.dataset.angle) { pauseAll(); S.angle = t.dataset.angle; S.cal = null; render(); return; }
+    if (t.dataset.view) { pauseAll(); S.view = t.dataset.view; render(); return; }
     if (t.dataset.track != null) { c.sel = Number(t.dataset.track); computeSwing(c); jumpToSwing(c); render(); return; }
-    if (t.dataset.swing != null) { c.swingIdx = Number(t.dataset.swing); jumpToSwing(c); render(); return; }
-    if (t.dataset.jump) { const sw = c.swings[c.swingIdx]; c.video.pause(); c.video.currentTime = c.times[sw[t.dataset.jump]]; return; }
+    if (t.dataset.swing != null) {
+      const k = Number(t.dataset.swing);
+      c.swingIdx = k;
+      // Same swing number on the other angles (right for cameras filming the same moment)
+      if (c.key === 'main') for (const p of allPairs()) if (p.main !== c && p.main.swings?.length > k) p.main.swingIdx = k;
+      jumpToSwing(c); render(); return;
+    }
+    if (t.dataset.jump) { const sw = c.swings[c.swingIdx]; showAt(c, c.times[sw[t.dataset.jump]]); return; }
     if (t.dataset.align) {
-      S.align = t.dataset.align;
-      if (S.align === 'manual') { m().video.pause(); S.anchor = { m: m().video.currentTime, r: ref().video.currentTime }; }
+      const p = P();
+      p.align = t.dataset.align;
+      if (p.align === 'manual') { master().video.pause(); p.anchor = { m: p.main.video.currentTime, r: p.ref.video.currentTime }; }
+      render(); return;
+    }
+    if (t.dataset.link) {
+      const p = P(), b = S.pairs[S.base].main;
+      p.link = { align: t.dataset.link, anchor: null };
+      if (p.link.align === 'manual') { pauseAll(); p.link.anchor = { b: b.video.currentTime, a: p.main.video.currentTime }; }
       render(); return;
     }
     if (t.dataset.mode) { S.courtMode = t.dataset.mode; render(); return; }
@@ -975,17 +1183,20 @@ function wire() {
       c.video.currentTime = r.start; c.video.play();
       render(); return;
     }
-    if (t.matches('canvas.chart') && t._chart) { c.video.pause(); c.video.currentTime = Math.max(0, t._chart.tAt(e.offsetX)); return; }
+    if (t.matches('canvas.chart') && t._chart) { showAt(c, Math.max(0, t._chart.tAt(e.offsetX))); return; }
     if (t.matches('canvas.timeline')) { c.video.currentTime = (e.offsetX / t.clientWidth) * c.video.duration; return; }
     switch (t.id) {
-      case 'loop': S.loopSwing = !S.loopSwing; if (S.loopSwing) { jumpToSwing(c); c.video.play(); } render(); break;
+      case 'loop': S.loopSwing = !S.loopSwing; if (S.loopSwing) { jumpToSwing(c); master().video.play(); } render(); break;
       case 'set-contact': {
         const i = nearestIndex(c.times, c.video.currentTime), prev = c.swings[c.swingIdx - 1];
         c.swings[c.swingIdx] = swingPhases(c.times, c.feats, i, prev ? prev.contact : -1);
         render(); break;
       }
-      case 'add-ref': case 'add-ref-top': S.showRef = true; S.tab = 'swing'; render(); break;
-      case 'report': t.disabled = true; saveReport().finally(() => { t.disabled = false; }); break;
+      case 'add-ref': P().showRef = true; S.tab = 'swing'; render(); break;
+      case 'report':
+        t.disabled = true; S.hold = true; pauseAll();
+        saveReport().finally(() => { t.disabled = false; S.hold = false; });
+        break;
       case 'cal-start': S.cal = { pts: [] }; c.video.pause(); render(); break;
       case 'cal-last': setCalibration(c, savedCalibration(c)); render(); break;
       case 'cal-undo': S.cal.pts.pop(); render(); break;
@@ -994,10 +1205,10 @@ function wire() {
     }
   });
   document.addEventListener('change', (e) => {
-    if (e.target.id === 'sync') { S.sync = e.target.checked; if (!S.sync) S.clips.ref.video.pause(); render(); }
-    if (e.target.id === 'height' || e.target.dataset.height === 'ref') {
-      const c = S.clips[e.target.id === 'height' ? 'main' : 'ref'], v = Number(e.target.value);
-      if (v >= 90 && v <= 230) { c.heightCm = v; localStorage.setItem(`swinglab.height.${c.key}`, String(v)); render(); }
+    if (e.target.id === 'sync') { P().sync = e.target.checked; if (!P().sync) S.clips.ref.video.pause(); render(); }
+    if (e.target.id === 'height' || e.target.dataset.height) {
+      const c = e.target.id === 'height' ? S.clips.main : clipById(e.target.dataset.height), v = Number(e.target.value);
+      if (c && v >= 90 && v <= 230) { c.heightCm = v; localStorage.setItem(`swinglab.height.${c.key}`, String(v)); render(); }
     }
     if (e.target.id === 'only-rallies') { S.onlyRallies = e.target.checked; }
   });
@@ -1018,11 +1229,12 @@ function wire() {
   window.addEventListener('drop', (e) => e.preventDefault());
 }
 
+function pauseAll() { for (const c of allClips()) if (!c.analyzing) c.video.pause(); }
+
 function jumpToSwing(c) {
   const sw = c.swings?.[c.swingIdx];
   if (!sw) return;
-  c.video.pause();
-  c.video.currentTime = Math.max(0, c.times[sw.prep] - 0.2);
+  showAt(c, Math.max(0, c.times[sw.prep] - 0.2));
 }
 
 wire();

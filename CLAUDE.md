@@ -34,7 +34,8 @@ Owner is a squash business owner (Wellperion), not a developer. Plain language i
   at the end of style.css. PWA: `public/manifest.webmanifest` + `public/icons/` (no service
   worker yet, so no offline). Playwright gotcha: `fullPage: true` screenshots drop the phone
   emulation (shows the desktop text) — use viewport screenshots for phone checks.
-  Not hosted yet: the app needs an https address (GitHub Pages copy) to open on a phone.
+  Hosted (2026-12-04): repo is public; .github/workflows/pages.yml publishes every push to main
+  at https://h00nster15.github.io/swing-lab/ (no service worker, so phones get updates on reload).
 - Camera angles: `S.pairs[angle] = { main, ref, showRef, sync, align, anchor, link }`, clips are
   cloned from `#clip-tpl` (ids `clip-<angle>-<main|ref>`). `S.clips.main/ref` are getters for the
   selected angle, so single-video code still works. `master()` is the video the play bar drives

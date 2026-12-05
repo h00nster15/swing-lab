@@ -64,6 +64,10 @@ Owner is a squash business owner (Wellperion), not a developer. Plain language i
   selected swing it follows the video (`syncedU` maps the video's prep/contact/follow to the model's);
   outside it loops on its own. Forehand/Backhand + ⇄ Flip remembered in localStorage. Model positions
   are a coaching picture, not measured from a pro.
+- **Numbers on the video (2026-12-05, owner):** `drawNumbersCard` (top-right box, rows from
+  `swingNumbers`' `short` labels) + `drawDirectionArrow` (at contact) in main.js, drawn through the
+  swing window. Toggle "Show these numbers on the video" (`S.onVideo`, localStorage `swinglab.onVideo`).
+  Not drawn in the report thumbnails (`always: true`).
 - Headless Chromium gotcha: after `detectFps` plays the clip, setting `video.currentTime` from a script
   lands on the wrong frame (pre-existing, also on main; real browsers fine). For headless UI checks,
   stub the clip video's `currentTime` getter/setter.

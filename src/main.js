@@ -24,6 +24,7 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 const S = {
   tab: 'swing',
   hand: localStorage.getItem('swinglab.hand') || 'right',
+  onVideo: localStorage.getItem('swinglab.onVideo') !== 'off', // racket & swing numbers drawn on the video
   // One pair (player video + optional reference) per camera angle; the panel shows the selected one.
   pairs: {},
   angle: 'left',
@@ -569,8 +570,10 @@ function drawSwingExtras(ctx, c, sw, w, h, i, { always = false } = {}) {
       ctx.fillStyle = col; ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 1.5;
       ctx.beginPath(); ctx.arc(f.wrist.x * sx, f.wrist.y * sy, 5, 0, 7); ctx.fill(); ctx.stroke();
     }
+    if (!always && S.onVideo) drawDirectionArrow(ctx, c, sw, path, sx, sy);
     ctx.restore();
   }
+  if (!always && S.onVideo) drawNumbersCard(ctx, c, sw, w);
   const rk = currentRacket(c);
   if (rk && (always || racketVisible(c))) {
     const a = { x: rk.handle.x * w, y: rk.handle.y * h }, b = { x: rk.head.x * w, y: rk.head.y * h };
@@ -589,6 +592,52 @@ function drawSwingExtras(ctx, c, sw, w, h, i, { always = false } = {}) {
     ctx.fillStyle = '#facc15'; ctx.fillText(txt, b.x + 14, b.y - 6);
     ctx.restore();
   }
+}
+
+/** Arrow along the hand's travel at contact, labelled with the swing direction. */
+function drawDirectionArrow(ctx, c, sw, path, sx, sy) {
+  const f = c.feats[sw.contact];
+  const k = path.points.findIndex((p) => p.i >= sw.contact);
+  if (!f || k < 0 || !Number.isFinite(path.direction)) return;
+  const a = path.points[Math.max(0, k - 1)], b = path.points[Math.min(path.points.length - 1, k + 1)];
+  const dx = (b.x - a.x) * sx, dy = (b.y - a.y) * sy, len = Math.hypot(dx, dy);
+  if (len < 1) return;
+  const ux = dx / len, uy = dy / len, x = f.wrist.x * sx, y = f.wrist.y * sy, L = 46;
+  const tx = x + ux * L, ty = y + uy * L;
+  ctx.strokeStyle = '#22d3ee'; ctx.fillStyle = '#22d3ee'; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(tx, ty); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(tx, ty);
+  ctx.lineTo(tx - ux * 10 - uy * 6, ty - uy * 10 + ux * 6); ctx.lineTo(tx - ux * 10 + uy * 6, ty - uy * 10 - ux * 6);
+  ctx.closePath(); ctx.fill();
+  const d = path.direction, txt = `${Math.abs(d).toFixed(0)}° ${d >= 0 ? 'down' : 'up'}`;
+  ctx.font = '700 12px system-ui, sans-serif';
+  const tw = ctx.measureText(txt).width, lx = tx + (ux >= 0 ? 6 : -tw - 18), ly = ty + (uy >= 0 ? 18 : -6);
+  ctx.fillStyle = 'rgba(15,23,42,.85)'; ctx.beginPath(); ctx.roundRect(lx, ly - 14, tw + 12, 19, 5); ctx.fill();
+  ctx.fillStyle = '#22d3ee'; ctx.fillText(txt, lx + 6, ly);
+}
+
+/** Box in the top-right corner of the video with this swing's racket & swing path numbers. */
+function drawNumbersCard(ctx, c, sw, w) {
+  const rows = swingNumbers(c, sw).filter((r) => r.value !== '–');
+  if (!rows.length) return;
+  const small = w < 480, fs = small ? 11 : 13, lh = fs + (small ? 5 : 7), pad = small ? 6 : 9;
+  ctx.save();
+  ctx.font = `600 ${fs}px system-ui, sans-serif`;
+  const lw = Math.max(...rows.map((r) => ctx.measureText(r.short).width));
+  ctx.font = `700 ${fs}px system-ui, sans-serif`;
+  const vw = Math.max(...rows.map((r) => ctx.measureText(r.value).width));
+  const bw = lw + vw + pad * 3, bh = rows.length * lh + pad * 2 - (lh - fs) + 2;
+  const x = w - bw - 10, y = 10;
+  ctx.fillStyle = 'rgba(15,23,42,.82)'; ctx.beginPath(); ctx.roundRect(x, y, bw, bh, 8); ctx.fill();
+  rows.forEach((r, k) => {
+    const ty = y + pad + fs + k * lh - 1;
+    ctx.font = `600 ${fs}px system-ui, sans-serif`; ctx.fillStyle = '#cbd5e1'; ctx.textAlign = 'left';
+    ctx.fillText(r.short, x + pad, ty);
+    ctx.font = `700 ${fs}px system-ui, sans-serif`; ctx.textAlign = 'right';
+    ctx.fillStyle = k === 0 ? '#facc15' : r.short === 'Swing direction' ? '#22d3ee' : '#f8fafc';
+    ctx.fillText(r.value, x + bw - pad, ty);
+  });
+  ctx.restore();
 }
 
 function drawPanels() {
@@ -1017,13 +1066,13 @@ function swingNumbers(c, sw) {
   const f = (v, fn) => (v != null && Number.isFinite(v) ? fn(v) : '–');
   const dir = path?.direction;
   return [
-    { label: 'Racket angle at contact', value: rk ? fmtAngle(rk.angle) : pending ? 'finding…' : '–', sub: rk ? describeAngle(rk.angle) : '' },
-    { label: 'Horizontal travel', value: f(path?.horizontal, (v) => `${v.toFixed(0)} cm`), sub: 'racket hand vs body, prep → follow-through' },
-    { label: 'Vertical travel', value: f(path?.vertical, (v) => `${v.toFixed(0)} cm`), sub: 'racket hand vs body, highest → lowest' },
-    { label: 'Hand drop to contact', value: f(path?.drop, (v) => `${Math.abs(v).toFixed(0)} cm ${v >= 0 ? 'down' : 'up'}`), sub: 'from preparation' },
-    { label: 'Swing direction at contact', value: f(dir, (v) => `${Math.abs(v).toFixed(0)}° ${v >= 0 ? 'down' : 'up'}`),
+    { label: 'Racket angle at contact', short: 'Racket at contact', value: rk ? fmtAngle(rk.angle) : pending ? 'finding…' : '–', sub: rk ? describeAngle(rk.angle) : '' },
+    { label: 'Horizontal travel', short: 'Horizontal travel', value: f(path?.horizontal, (v) => `${v.toFixed(0)} cm`), sub: 'racket hand vs body, prep → follow-through' },
+    { label: 'Vertical travel', short: 'Vertical travel', value: f(path?.vertical, (v) => `${v.toFixed(0)} cm`), sub: 'racket hand vs body, highest → lowest' },
+    { label: 'Hand drop to contact', short: 'Hand drop', value: f(path?.drop, (v) => `${Math.abs(v).toFixed(0)} cm ${v >= 0 ? 'down' : 'up'}`), sub: 'from preparation' },
+    { label: 'Swing direction at contact', short: 'Swing direction', value: f(dir, (v) => `${Math.abs(v).toFixed(0)}° ${v >= 0 ? 'down' : 'up'}`),
       sub: Number.isFinite(dir) ? (dir > 8 ? 'high-to-low (cut / slice)' : dir < -8 ? 'low-to-high (lift)' : 'level') : '' },
-    { label: 'Body travel during swing', value: f(path?.bodyTravel, (v) => `${v.toFixed(0)} cm`), sub: 'hips, prep → follow-through' },
+    { label: 'Body travel during swing', short: 'Body travel', value: f(path?.bodyTravel, (v) => `${v.toFixed(0)} cm`), sub: 'hips, prep → follow-through' },
   ];
 }
 
@@ -1039,6 +1088,7 @@ function racketSection(m, sw, r, rsw) {
     ${mine.map((row, k) => `<tr><td>${row.label}${row.sub ? `<br><small>${row.sub}</small>` : ''}</td><td>${row.value}</td>${ref ? `<td class="ref">${ref[k].value}</td>` : ''}</tr>`).join('')}
     </tbody></table>
     <p class="note">${src} 0° = racket parallel to the floor, + = head above the hand, − = head below. To correct: go to <b>Contact</b> and drag the yellow ends onto the racket. Measured in the picture, so film side-on with the camera level.</p>
+    <div class="row"><label><input id="on-video" type="checkbox" ${S.onVideo ? 'checked' : ''}/> Show these numbers on the video</label></div>
     <div class="row"><label>Player height <input id="height" type="number" min="90" max="230" step="1" value="${m.heightCm}" style="width:70px"/> cm</label><span class="note" style="margin:0">sets the cm scale</span></div>`;
 }
 
@@ -1427,6 +1477,7 @@ function wire() {
       if (c && v >= 90 && v <= 230) { c.heightCm = v; localStorage.setItem(`swinglab.height.${c.key}`, String(v)); render(); }
     }
     if (e.target.id === 'only-rallies') { S.onlyRallies = e.target.checked; }
+    if (e.target.id === 'on-video') { S.onVideo = e.target.checked; localStorage.setItem('swinglab.onVideo', S.onVideo ? 'on' : 'off'); render(); }
   });
   let tune;
   document.addEventListener('input', (e) => {

@@ -248,6 +248,16 @@ test('racket angle at contact + swing path; drag to correct', async ({ page }) =
   await panel.getByRole('button', { name: 'Contact', exact: true }).click();
   await page.waitForTimeout(500);
   await shot(page, 'racket');
+  // Numbers drawn on the video: turning them off changes the picture, and the choice is remembered
+  const pixels = () => page.locator('#clip-left-main canvas.overlay').evaluate((cv) => cv.toDataURL());
+  const withNumbers = await pixels();
+  await panel.getByLabel('Show these numbers on the video').uncheck();
+  await page.waitForTimeout(300);
+  expect(await pixels()).not.toEqual(withNumbers);
+  expect(await page.evaluate(() => localStorage.getItem('swinglab.onVideo'))).toBe('off');
+  await panel.getByLabel('Show these numbers on the video').check();
+  await page.evaluate(() => window.scrollTo(0, 0)); // the checkbox scrolled the video away; the drag needs it on screen
+  await page.waitForTimeout(300);
   // Drag the racket head to straight above the handle → about +90°
   const rk = await page.evaluate(() => {
     const c = window.__swinglab.clips.main;
